@@ -1,0 +1,554 @@
+import {
+  MATERIALIZE_PATH,
+  type MaterializeRequest,
+  type MaterializeResponse,
+  type ModelSelectionSnapshot,
+  type RestoreBaseline,
+} from './shared.js'
+
+export interface DraftControllerDeps {
+  readonly sessions: {
+    readonly list: {
+      getSnapshot(): {
+        readonly ids: readonly string[]
+        readonly byId: Record<string, any>
+      }
+    }
+    binding(sessionId: string): { readonly session: any } | undefined
+    retain?(
+      sessionId: string,
+      options: { readonly source: string },
+    ): {
+      readonly binding: { readonly session: any }
+      readonly ready?: Promise<unknown>
+      release(): void
+    }
+  }
+  readonly workspaces: {
+    readonly list: {
+      getSnapshot(): {
+        readonly phase: string
+        readonly items: readonly {
+          readonly workspaceId: string
+          readonly sessionIds: readonly string[]
+        }[]
+      }
+    }
+  }
+  readonly uiWorkspace: {
+    openSession(target: string): void
+    openWorkspace(
+      workspaceId: string,
+      beforeOpen?: (sessionId: string) => void,
+      options?: { readonly agentPreset?: string },
+    ): Promise<void>
+    startSession(workspaceId?: string, options?: Record<string, unknown>): void
+  }
+  readonly fetchImpl?: typeof fetch
+}
+
+export interface UnscopedDraftSnapshot {
+  readonly unscopedActive: boolean
+  readonly materializing: boolean
+  readonly carrierSessionId?: string
+}
+
+interface RecordedSubmission {
+  readonly input: Record<string, any>
+  readonly handle: { readonly requestId: string; abandon(): void }
+}
+
+function makeClientFailure(code: string, message: string): Error & {
+  code: string
+  details: Record<string, unknown>
+  isDSHRemoteError: true
+} {
+  const err = new Error(message) as Error & {
+    code: string
+    details: Record<string, unknown>
+    isDSHRemoteError: true
+  }
+  err.name = 'RemoteError'
+  err.code = code
+  err.details = {}
+  err.isDSHRemoteError = true
+  return err
+}
+
+function readProjection(session: any, key: string): any {
+  try {
+    return session?.projections?.faceOf?.(key)?.getSnapshot?.()
+  } catch {
+    return undefined
+  }
+}
+
+function captureSessionBaseline(session: any): RestoreBaseline {
+  const modelProj = readProjection(session, 'modelSelection')
+  const rawModel = modelProj?.next ?? modelProj?.lastUsed ?? null
+  const modelSelection: ModelSelectionSnapshot | null =
+    rawModel && typeof rawModel.provider === 'string' && typeof rawModel.model === 'string'
+      ? {
+          provider: rawModel.provider,
+          model: rawModel.model,
+          ...(typeof rawModel.reasoningEffort === 'string'
+            ? { reasoningEffort: rawModel.reasoningEffort }
+            : {}),
+        }
+      : null
+
+  const planProj = readProjection(session, 'plan')
+  const planActive = Boolean(planProj?.pending ?? planProj?.active ?? false)
+
+  const permProj = readProjection(session, 'permissions')
+  const permissionPreset =
+    typeof permProj?.currentValue === 'string' ? permProj.currentValue : null
+
+  return {
+    modelSelection,
+    planActive,
+    permissionPreset,
+  }
+}
+
+function readSessionAgentPreset(session: any): string | undefined {
+  const raw = readProjection(session, 'agentPreset')
+  if (typeof raw === 'string' && raw.trim().length > 0) return raw.trim()
+  if (typeof raw?.currentValue === 'string' && raw.currentValue.trim().length > 0) {
+    return raw.currentValue.trim()
+  }
+  return undefined
+}
+
+function sameBaseline(a: RestoreBaseline | undefined, b: RestoreBaseline | undefined): boolean {
+  if (!a || !b) return a === b
+  const ma = a.modelSelection ?? null
+  const mb = b.modelSelection ?? null
+  const sameModel =
+    ma === mb ||
+    (ma !== null &&
+      mb !== null &&
+      ma.provider === mb.provider &&
+      ma.model === mb.model &&
+      (ma.reasoningEffort ?? undefined) === (mb.reasoningEffort ?? undefined))
+  return (
+    sameModel &&
+    Boolean(a.planActive) === Boolean(b.planActive) &&
+    (a.permissionPreset ?? null) === (b.permissionPreset ?? null)
+  )
+}
+
+export class UnscopedDraftController {
+  private readonly deps: DraftControllerDeps
+  private readonly listeners = new Set<() => void>()
+  private readonly patchedSessions = new Map<
+    any,
+    {
+      readonly beginSubmission: any
+      readonly prompt: any
+    }
+  >()
+  private readonly recordedSubmissions = new Map<string, RecordedSubmission>()
+  private readonly originalStartSession: DraftControllerDeps['uiWorkspace']['startSession']
+
+  private snapshot: UnscopedDraftSnapshot = {
+    unscopedActive: false,
+    materializing: false,
+    carrierSessionId: undefined,
+  }
+  private activeSessionId: string | undefined
+  private capturedBaseline: RestoreBaseline | undefined
+  private pendingInheritUnscoped = false
+  private inFlightMaterialize = false
+  private disposed = false
+
+  constructor(deps: DraftControllerDeps) {
+    this.deps = deps
+    const uiWorkspace = deps.uiWorkspace
+    const origStart = uiWorkspace.startSession
+    this.originalStartSession = origStart
+
+    uiWorkspace.startSession = (workspaceId?: string, options?: Record<string, unknown>) => {
+      if (this.disposed) {
+        origStart.call(uiWorkspace, workspaceId, options)
+        return
+      }
+      if (workspaceId !== undefined) {
+        this.pendingInheritUnscoped = false
+        if (this.snapshot.unscopedActive) {
+          void this.restoreCarrierBaselineIfDirty()
+          this.updateSnapshot({
+            unscopedActive: false,
+            materializing: false,
+            carrierSessionId: undefined,
+          })
+          this.capturedBaseline = undefined
+        }
+      } else if (this.activeSessionId && this.isNonBlankUngrouped(this.activeSessionId)) {
+        this.pendingInheritUnscoped = true
+      } else if (!this.snapshot.unscopedActive) {
+        this.pendingInheritUnscoped = false
+      }
+      origStart.call(uiWorkspace, workspaceId, options)
+    }
+  }
+
+  getSnapshot(): UnscopedDraftSnapshot {
+    return this.snapshot
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  syncActiveSession(sessionId: string | undefined): void {
+    if (this.disposed) return
+    this.activeSessionId = sessionId
+    if (!sessionId) return
+
+    if (!this.isSessionBlank(sessionId)) {
+      this.pendingInheritUnscoped = false
+      if (this.snapshot.unscopedActive && !this.inFlightMaterialize) {
+        this.capturedBaseline = undefined
+        this.updateSnapshot({
+          unscopedActive: false,
+          materializing: false,
+          carrierSessionId: undefined,
+        })
+      }
+      return
+    }
+
+    if (this.pendingInheritUnscoped) {
+      this.pendingInheritUnscoped = false
+      void this.activateUnscoped(sessionId)
+      return
+    }
+
+    if (this.snapshot.unscopedActive) {
+      this.bindCarrierSession(sessionId)
+    }
+  }
+
+  async activateUnscoped(currentSessionId?: string): Promise<void> {
+    if (this.disposed) return
+    const wsSnapshot = this.deps.workspaces.list.getSnapshot()
+    const targetCarrier = currentSessionId ?? this.activeSessionId
+
+    if (wsSnapshot.items.length === 0 && !targetCarrier) {
+      const created = await this.postMaterialize({ mode: 'materialize' })
+      if (created && created.mode === 'materialize') {
+        this.deps.uiWorkspace.openSession(created.sessionId)
+      }
+      return
+    }
+
+    if (targetCarrier && this.isSessionBlank(targetCarrier)) {
+      this.bindCarrierSession(targetCarrier)
+      this.updateSnapshot({
+        unscopedActive: true,
+        materializing: this.inFlightMaterialize,
+        carrierSessionId: targetCarrier,
+      })
+      return
+    }
+
+    const firstWorkspaceId = wsSnapshot.items[0]?.workspaceId
+    if (firstWorkspaceId) {
+      this.pendingInheritUnscoped = true
+      await this.deps.uiWorkspace.openWorkspace(firstWorkspaceId, (sid) => {
+        this.pendingInheritUnscoped = false
+        this.bindCarrierSession(sid)
+        this.updateSnapshot({
+          unscopedActive: true,
+          materializing: false,
+          carrierSessionId: sid,
+        })
+      })
+    }
+  }
+
+  async selectWorkspace(
+    workspaceId: string,
+    pickInHero: (workspaceId: string) => void,
+  ): Promise<void> {
+    if (this.disposed) return
+    this.pendingInheritUnscoped = false
+    const wasUnscoped = this.snapshot.unscopedActive
+    const restorePromise = wasUnscoped ? this.restoreCarrierBaselineIfDirty() : Promise.resolve()
+
+    this.capturedBaseline = undefined
+    this.updateSnapshot({
+      unscopedActive: false,
+      materializing: false,
+      carrierSessionId: undefined,
+    })
+
+    await restorePromise
+    pickInHero(workspaceId)
+  }
+
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.deps.uiWorkspace.startSession = this.originalStartSession
+    for (const [session, originals] of this.patchedSessions.entries()) {
+      if (originals.beginSubmission !== undefined) {
+        session.beginSubmission = originals.beginSubmission
+      }
+      session.prompt = originals.prompt
+    }
+    this.patchedSessions.clear()
+    this.recordedSubmissions.clear()
+    this.listeners.clear()
+  }
+
+  private updateSnapshot(next: UnscopedDraftSnapshot): void {
+    if (
+      this.snapshot.unscopedActive === next.unscopedActive &&
+      this.snapshot.materializing === next.materializing &&
+      this.snapshot.carrierSessionId === next.carrierSessionId
+    ) {
+      return
+    }
+    this.snapshot = next
+    for (const listener of [...this.listeners]) {
+      listener()
+    }
+  }
+
+  private isSessionBlank(sessionId: string): boolean {
+    const binding = this.deps.sessions.binding(sessionId)
+    const snap = binding?.session?.getSnapshot?.()
+    if (typeof snap?.blank === 'boolean') return snap.blank
+    const summary = this.deps.sessions.list.getSnapshot().byId[sessionId]
+    return typeof summary?.blank === 'boolean' ? summary.blank : true
+  }
+
+  private isNonBlankUngrouped(sessionId: string): boolean {
+    if (this.isSessionBlank(sessionId)) return false
+    const items = this.deps.workspaces.list.getSnapshot().items
+    return !items.some((ws) => ws.sessionIds.includes(sessionId))
+  }
+
+  private bindCarrierSession(sessionId: string): void {
+    const binding = this.deps.sessions.binding(sessionId)
+    const session = binding?.session
+    if (!session) return
+
+    if (this.snapshot.carrierSessionId !== sessionId || this.capturedBaseline === undefined) {
+      this.capturedBaseline = captureSessionBaseline(session)
+    }
+    this.ensureSessionPatched(sessionId, session)
+  }
+
+  private async restoreCarrierBaselineIfDirty(): Promise<void> {
+    const carrierId = this.snapshot.carrierSessionId
+    const baseline = this.capturedBaseline
+    if (!carrierId || !baseline) return
+    const session = this.deps.sessions.binding(carrierId)?.session
+    if (session && sameBaseline(captureSessionBaseline(session), baseline)) {
+      return
+    }
+    await this.postMaterialize({
+      mode: 'restore',
+      sourceSessionId: carrierId,
+      restoreBaseline: baseline,
+    }).catch(() => {})
+  }
+
+  private async postMaterialize(
+    payload: MaterializeRequest,
+    signal?: AbortSignal,
+  ): Promise<MaterializeResponse> {
+    const fetchFn = this.deps.fetchImpl ?? globalThis.fetch
+    const response = await fetchFn(MATERIALIZE_PATH, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+      ...(signal ? { signal } : {}),
+    })
+    let body: any = null
+    try {
+      body = await response.json()
+    } catch {
+      body = null
+    }
+    if (!response.ok || !body?.ok) {
+      throw new Error(body?.message ?? `HTTP ${response.status}`)
+    }
+    return body as MaterializeResponse
+  }
+
+  private ensureSessionPatched(sessionId: string, session: any): void {
+    if (this.patchedSessions.has(session)) return
+    const origBeginSubmission =
+      typeof session.beginSubmission === 'function'
+        ? session.beginSubmission.bind(session)
+        : undefined
+    const origPrompt = session.prompt.bind(session)
+
+    this.patchedSessions.set(session, {
+      beginSubmission: session.beginSubmission,
+      prompt: session.prompt,
+    })
+
+    if (origBeginSubmission) {
+      session.beginSubmission = (input: Record<string, any>) => {
+        const handle = origBeginSubmission(input)
+        if (
+          !this.disposed &&
+          this.snapshot.unscopedActive &&
+          this.snapshot.carrierSessionId === sessionId &&
+          session.getSnapshot?.()?.blank !== false
+        ) {
+          this.recordedSubmissions.set(handle.requestId, { input, handle })
+        }
+        return handle
+      }
+    }
+
+    session.prompt = async (
+      content: readonly Record<string, any>[],
+      mode: 'queue' | 'steer',
+      signal?: AbortSignal,
+      requestId?: string,
+    ) => {
+      const shouldIntercept =
+        !this.disposed &&
+        this.snapshot.unscopedActive &&
+        this.snapshot.carrierSessionId === sessionId &&
+        session.getSnapshot?.()?.blank !== false
+
+      if (!shouldIntercept) {
+        return origPrompt(content, mode, signal, requestId)
+      }
+
+      const recorded = requestId ? this.recordedSubmissions.get(requestId) : undefined
+      if (requestId) this.recordedSubmissions.delete(requestId)
+
+      if (this.inFlightMaterialize) {
+        recorded?.handle.abandon()
+        return {
+          ok: false,
+          error: makeClientFailure(
+            'session/agent-busy',
+            'Unscoped session creation is already in progress',
+          ),
+        }
+      }
+
+      this.inFlightMaterialize = true
+      this.updateSnapshot({ ...this.snapshot, materializing: true })
+
+      let retainedRef: { release(): void; binding: { session: any }; ready?: Promise<unknown> } | undefined
+      try {
+        const receiptIds = content
+          .filter((part) => part.type === 'file' && typeof part.receiptId === 'string')
+          .map((part) => part.receiptId as string)
+        const agentPreset = readSessionAgentPreset(session)
+        const baseline = this.capturedBaseline
+
+        const mat = await this.postMaterialize(
+          {
+            mode: 'materialize',
+            sourceSessionId: sessionId,
+            ...(agentPreset ? { agentPreset } : {}),
+            ...(receiptIds.length > 0 ? { receiptIds } : {}),
+            ...(baseline ? { restoreBaseline: baseline } : {}),
+          },
+          signal,
+        )
+        if (mat.mode !== 'materialize') {
+          throw new Error('Unexpected materialize response mode')
+        }
+
+        const rewrittenContent = content.map((part) =>
+          part.type === 'file' &&
+          typeof part.receiptId === 'string' &&
+          mat.receiptMap[part.receiptId]
+            ? { ...part, receiptId: mat.receiptMap[part.receiptId] }
+            : part,
+        )
+
+        if (typeof this.deps.sessions.retain === 'function') {
+          retainedRef = this.deps.sessions.retain(mat.sessionId, {
+            source: 'workspaceOperation',
+          })
+        }
+        const targetSession =
+          retainedRef?.binding?.session ?? this.deps.sessions.binding(mat.sessionId)?.session
+        if (!targetSession) {
+          throw new Error(`Target session "${mat.sessionId}" binding unavailable`)
+        }
+
+        let switched = false
+        const commitSwitchAndClearSource = () => {
+          if (switched) return
+          switched = true
+          this.capturedBaseline = undefined
+          this.updateSnapshot({
+            unscopedActive: false,
+            materializing: false,
+            carrierSessionId: undefined,
+          })
+          recorded?.handle.abandon()
+          recorded?.input.onAccept?.()
+          this.deps.uiWorkspace.openSession(mat.sessionId)
+        }
+
+        if (recorded && typeof targetSession.beginSubmission === 'function') {
+          const targetSub = targetSession.beginSubmission({
+            mode: recorded.input.mode,
+            text: recorded.input.text,
+            attachments: recorded.input.attachments,
+            onAccept: () => {
+              commitSwitchAndClearSource()
+            },
+            onRetire: recorded.input.onRetire,
+          })
+          const result = await targetSession.prompt(
+            rewrittenContent,
+            mode,
+            signal,
+            targetSub.requestId,
+          )
+          if (!result?.ok) {
+            targetSub.abandon?.()
+            recorded.handle.abandon()
+            this.updateSnapshot({ ...this.snapshot, materializing: false })
+            return result
+          }
+          commitSwitchAndClearSource()
+          return result
+        }
+
+        const result = await targetSession.prompt(rewrittenContent, mode, signal)
+        if (!result?.ok) {
+          recorded?.handle.abandon()
+          this.updateSnapshot({ ...this.snapshot, materializing: false })
+          return result
+        }
+        commitSwitchAndClearSource()
+        return result
+      } catch (err: unknown) {
+        recorded?.handle.abandon()
+        this.updateSnapshot({ ...this.snapshot, materializing: false })
+        return {
+          ok: false,
+          error: makeClientFailure(
+            'gateway/internal',
+            err instanceof Error ? err.message : String(err),
+          ),
+        }
+      } finally {
+        this.inFlightMaterialize = false
+        retainedRef?.release()
+      }
+    }
+  }
+}
