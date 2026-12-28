@@ -1,0 +1,867 @@
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
+} from 'react'
+import { createPortal } from 'react-dom'
+import type { UnscopedDraftController } from './draft-state.js'
+
+const DEFAULT_WORKSPACE_DIRECTORY = 'default-workspace'
+const VISIBLE_WORKSPACE_ROWS = 6
+const ROW_HEIGHT_PX = 34
+
+export interface WorkspaceRowView {
+  readonly workspaceId: string
+  readonly title: string
+  readonly path: string
+  readonly sessionIds: readonly string[]
+}
+
+export interface HeroWorkspaceSlotProps {
+  readonly open: boolean
+  readonly anchorRef?: RefObject<HTMLElement | null>
+  readonly selectedId?: string
+  readonly onPick: (workspaceId: string) => void
+  readonly onClose: () => void
+  readonly useWorkspaces: <S>(
+    selector: (state: { readonly phase: string; readonly items: readonly WorkspaceRowView[] }) => S,
+  ) => S
+  readonly renderFactorySlot: (
+    name: string,
+    input: Record<string, unknown>,
+  ) => React.ReactNode
+  readonly t: (key: string) => string
+  readonly controller: UnscopedDraftController
+}
+
+function workspaceDisplayTitle(title: string, localizedDefault: string): string {
+  return title === DEFAULT_WORKSPACE_DIRECTORY ? localizedDefault : title
+}
+
+function computeDistinguishingSuffixes(
+  rows: readonly { readonly id: string; readonly title: string; readonly path: string }[],
+): Map<string, string> {
+  const byTitle = new Map<string, typeof rows[number][]>()
+  for (const row of rows) {
+    const group = byTitle.get(row.title) ?? []
+    group.push(row)
+    byTitle.set(row.title, group)
+  }
+  const suffixes = new Map<string, string>()
+  for (const group of byTitle.values()) {
+    if (group.length <= 1) continue
+    const splitPaths = group.map((item) => ({
+      id: item.id,
+      parts: item.path.split(/[\\/]+/).filter(Boolean),
+    }))
+    for (const entry of splitPaths) {
+      let depth = 1
+      while (depth < entry.parts.length) {
+        const candidate = entry.parts.slice(-depth).join('/')
+        const collision = splitPaths.some(
+          (other) =>
+            other.id !== entry.id && other.parts.slice(-depth).join('/') === candidate,
+        )
+        if (!collision) {
+          suffixes.set(entry.id, candidate)
+          break
+        }
+        depth++
+      }
+      if (!suffixes.has(entry.id)) {
+        suffixes.set(entry.id, entry.parts.join('/'))
+      }
+    }
+  }
+  return suffixes
+}
+
+function matchesQuery(title: string, pathStr: string, rawQuery: string): boolean {
+  const terms = rawQuery.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (terms.length === 0) return true
+  const tLower = title.toLowerCase()
+  const pLower = pathStr.toLowerCase()
+  return terms.every((term) => tLower.includes(term) || pLower.includes(term))
+}
+
+const MENU_CSS = `
+[data-dsh-unscoped-hover="true"] > svg:first-of-type {
+  opacity: 0 !important;
+}
+[data-dsh-unscoped-active="true"] {
+  color: var(--dsw-alias-label-secondary) !important;
+}
+[data-dsh-unscoped-active="true"] > svg:first-of-type {
+  color: var(--dsw-alias-label-secondary) !important;
+  opacity: 0.78;
+}
+.dsh-unscoped-chip-detach {
+  position: fixed;
+  z-index: 1090;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 999px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+  transition: transform 100ms ease, opacity 100ms ease;
+}
+.dsh-unscoped-chip-detach:hover,
+.dsh-unscoped-chip-detach:focus-visible {
+  outline: none;
+  transform: scale(1.06);
+}
+.dsh-unscoped-tooltip {
+  position: fixed;
+  z-index: 1105;
+  transform: translate(-50%, -100%);
+  padding: 3px 8px;
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: var(--dsw-alias-tooltip-bg, var(--dsw-alias-label-primary));
+  color: var(--dsw-alias-tooltip-label, var(--dsw-alias-bg-base));
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: var(--dsw-elevation-prominent);
+}
+.dsh-unscoped-menu {
+  position: fixed;
+  z-index: 1100;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  min-width: 228px;
+  max-width: min(340px, calc(100vw - 24px));
+  padding: 4px;
+  border-radius: var(--dsw-radius-lg, 12px);
+  background-color: var(--dsw-alias-bg-base);
+  background-image: linear-gradient(var(--dsw-menu-surface-fill, transparent), var(--dsw-menu-surface-fill, transparent));
+  backdrop-filter: var(--dsw-menu-backdrop-filter, blur(16px));
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  box-shadow: var(--dsw-elevation-prominent, 0 8px 28px rgba(0, 0, 0, 0.16));
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-primary);
+}
+.dsh-unscoped-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 6px;
+  margin-bottom: 3px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+}
+.dsh-unscoped-search-icon {
+  flex: none;
+  color: var(--dsw-alias-label-caption);
+}
+.dsh-unscoped-search-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 20px;
+  padding: 0;
+}
+.dsh-unscoped-search-input::placeholder {
+  color: var(--dsw-alias-label-caption);
+}
+.dsh-unscoped-list {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  max-height: ${VISIBLE_WORKSPACE_ROWS * ROW_HEIGHT_PX}px;
+}
+.dsh-unscoped-empty {
+  display: flex;
+  align-items: center;
+  min-height: ${ROW_HEIGHT_PX}px;
+  padding: 6px 8px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+}
+.dsh-unscoped-footer {
+  display: flex;
+  flex-direction: column;
+  margin-top: 3px;
+  padding-top: 3px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+.dsh-unscoped-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: ${ROW_HEIGHT_PX}px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--dsw-radius-md, 8px);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 20px;
+  text-align: left;
+  cursor: pointer;
+}
+.dsh-unscoped-item:hover,
+.dsh-unscoped-item:focus-visible,
+.dsh-unscoped-item[data-highlighted="true"] {
+  background: var(--dsw-alias-interactive-bg-hover);
+  outline: none;
+}
+.dsh-unscoped-item-icon {
+  display: inline-flex;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-menu-icon, var(--dsw-alias-label-secondary));
+}
+.dsh-unscoped-item-label {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  overflow: hidden;
+}
+.dsh-unscoped-item-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dsh-unscoped-item-suffix {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+.dsh-unscoped-item-check {
+  display: inline-flex;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-label-primary);
+}
+`
+
+function FolderSvg() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M2.2 4.3C2.2 3.58 2.78 3 3.5 3H6.15C6.52 3 6.87 3.16 7.11 3.44L7.78 4.2H12.5C13.22 4.2 13.8 4.78 13.8 5.5V11.7C13.8 12.42 13.22 13 12.5 13H3.5C2.78 13 2.2 12.42 2.2 11.7V4.3Z"
+        stroke="currentColor"
+        strokeWidth="1.25"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function PlusSvg() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M8 3.25V12.75M3.25 8H12.75"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+      />
+    </svg>
+  )
+}
+
+function CrossSvg() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M4.3 4.3L11.7 11.7M11.7 4.3L4.3 11.7"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+      />
+    </svg>
+  )
+}
+
+function CheckSvg() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M3.2 8.4L6.4 11.6L12.8 4.6"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function SearchSvg() {
+  return (
+    <svg
+      className="dsh-unscoped-search-icon"
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+    >
+      <circle cx="7.1" cy="7.1" r="4.3" stroke="currentColor" strokeWidth="1.3" />
+      <path
+        d="M10.4 10.4L13.4 13.4"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+      />
+    </svg>
+  )
+}
+
+function CircleDetachSvg() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <defs>
+        <mask id="dsh-unscoped-detach-cut">
+          <rect width="16" height="16" fill="#FFFFFF" />
+          <path
+            d="M5.6 5.6L10.4 10.4M10.4 5.6L5.6 10.4"
+            stroke="#000000"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
+        </mask>
+      </defs>
+      <circle cx="8" cy="8" r="6.8" fill="currentColor" mask="url(#dsh-unscoped-detach-cut)" />
+    </svg>
+  )
+}
+
+function findChipLabelSpan(chip: HTMLElement): HTMLElement | null {
+  for (const child of Array.from(chip.children)) {
+    if (child.tagName === 'SPAN' && !child.id.endsWith('-mark')) {
+      return child as HTMLElement
+    }
+  }
+  return null
+}
+
+export function HeroUnscopedWorkspaceSlot({
+  open,
+  anchorRef,
+  selectedId,
+  onPick,
+  onClose,
+  useWorkspaces,
+  renderFactorySlot,
+  t,
+  controller,
+}: HeroWorkspaceSlotProps) {
+  const draftSnap = useSyncExternalStore(
+    (cb) => controller.subscribe(cb),
+    () => controller.getSnapshot(),
+  )
+  const unscopedActive = draftSnap.unscopedActive
+  const workspacesSnap = useWorkspaces((s) => s)
+  const workspaces = workspacesSnap.items
+
+  const [query, setQuery] = useState('')
+  const [addFlowOpen, setAddFlowOpen] = useState(false)
+  const [chipHovered, setChipHovered] = useState(false)
+  const [detachPos, setDetachPos] = useState<{ cx: number; cy: number; chipTop: number } | null>(
+    null,
+  )
+  const [menuPos, setMenuPos] = useState<{
+    left: number
+    top?: number
+    bottom?: number
+  }>({ left: 16, top: 80 })
+  const [highlightIdx, setHighlightIdx] = useState<number>(-1)
+
+  const menuRef = useRef<HTMLDivElement>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const hoverLeaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const savedChipLabelRef = useRef<string | null>(null)
+
+  const defaultWorkspaceName = t('menu.defaultWorkspace')
+  const unscopedChipLabel = t('chip.unscopedLabel')
+  const detachLabel = t('chip.detach')
+
+  // Reset search query when menu closes
+  useEffect(() => {
+    if (!open && query !== '') setQuery('')
+    if (!open) setHighlightIdx(-1)
+  }, [open, query])
+
+  // Track active conversation sessionId from closest [data-conversation-session]
+  useEffect(() => {
+    const anchor = anchorRef?.current
+    const container = anchor?.closest<HTMLElement>('[data-conversation-session]')
+    const syncNow = () => {
+      const sid =
+        container?.getAttribute('data-conversation-session') ?? undefined
+      controller.syncActiveSession(sid || undefined)
+    }
+    syncNow()
+    if (!container) return
+    const obs = new MutationObserver(syncNow)
+    obs.observe(container, {
+      attributes: true,
+      attributeFilter: ['data-conversation-session'],
+    })
+    return () => obs.disconnect()
+  }, [anchorRef, controller])
+
+  // Resolve live selected workspace title for accurate chip restoration
+  const selectedWorkspaceTitle = useMemo(() => {
+    if (!selectedId) return undefined
+    const found = workspaces.find((w) => w.workspaceId === selectedId)
+    return found ? workspaceDisplayTitle(found.title, defaultWorkspaceName) : undefined
+  }, [workspaces, selectedId, defaultWorkspaceName])
+
+  // Sync chip visible label & data attribute when unscopedActive toggles
+  useLayoutEffect(() => {
+    const anchor = anchorRef?.current
+    if (!anchor) return
+    const span = findChipLabelSpan(anchor)
+
+    if (unscopedActive) {
+      anchor.setAttribute('data-dsh-unscoped-active', 'true')
+      if (span) {
+        if (span.textContent !== unscopedChipLabel) {
+          savedChipLabelRef.current = span.textContent
+          span.textContent = unscopedChipLabel
+        }
+      }
+    } else {
+      anchor.removeAttribute('data-dsh-unscoped-active')
+      if (span && savedChipLabelRef.current !== null) {
+        span.textContent = selectedWorkspaceTitle ?? savedChipLabelRef.current
+        savedChipLabelRef.current = null
+      }
+    }
+
+    return () => {
+      anchor.removeAttribute('data-dsh-unscoped-active')
+      if (span && savedChipLabelRef.current !== null) {
+        span.textContent = selectedWorkspaceTitle ?? savedChipLabelRef.current
+        savedChipLabelRef.current = null
+      }
+    }
+  }, [anchorRef, unscopedActive, unscopedChipLabel, selectedWorkspaceTitle])
+
+  // Hover tracking on the WorkspaceChip button for the Codex-style ⊗ detach control
+  const measureDetachPosition = useCallback(() => {
+    const anchor = anchorRef?.current
+    if (!anchor) return null
+    const folderSvg = anchor.querySelector('svg')
+    const chipRect = anchor.getBoundingClientRect()
+    const iconRect = folderSvg ? folderSvg.getBoundingClientRect() : chipRect
+    return {
+      cx: iconRect.left + iconRect.width / 2,
+      cy: iconRect.top + iconRect.height / 2,
+      chipTop: chipRect.top,
+    }
+  }, [anchorRef])
+
+  const enterHover = useCallback(() => {
+    if (hoverLeaveTimer.current) {
+      clearTimeout(hoverLeaveTimer.current)
+      hoverLeaveTimer.current = null
+    }
+    const pos = measureDetachPosition()
+    if (pos) setDetachPos(pos)
+    setChipHovered(true)
+  }, [measureDetachPosition])
+
+  const scheduleLeaveHover = useCallback(() => {
+    if (hoverLeaveTimer.current) clearTimeout(hoverLeaveTimer.current)
+    hoverLeaveTimer.current = setTimeout(() => {
+      setChipHovered(false)
+    }, 65)
+  }, [])
+
+  useEffect(() => {
+    const anchor = anchorRef?.current
+    if (!anchor) return
+    const onEnter = () => enterHover()
+    const onLeave = () => scheduleLeaveHover()
+    anchor.addEventListener('pointerenter', onEnter)
+    anchor.addEventListener('pointerleave', onLeave)
+    anchor.addEventListener('focusin', onEnter)
+    anchor.addEventListener('focusout', onLeave)
+    return () => {
+      anchor.removeEventListener('pointerenter', onEnter)
+      anchor.removeEventListener('pointerleave', onLeave)
+      anchor.removeEventListener('focusin', onEnter)
+      anchor.removeEventListener('focusout', onLeave)
+      if (hoverLeaveTimer.current) clearTimeout(hoverLeaveTimer.current)
+      anchor.removeAttribute('data-dsh-unscoped-hover')
+    }
+  }, [anchorRef, enterHover, scheduleLeaveHover])
+
+  const showDetachControl =
+    chipHovered && !unscopedActive && selectedId !== undefined && !open
+
+  useLayoutEffect(() => {
+    const anchor = anchorRef?.current
+    if (!anchor) return
+    if (showDetachControl) {
+      anchor.setAttribute('data-dsh-unscoped-hover', 'true')
+      const pos = measureDetachPosition()
+      if (pos) setDetachPos(pos)
+    } else {
+      anchor.removeAttribute('data-dsh-unscoped-hover')
+    }
+  }, [anchorRef, showDetachControl, measureDetachPosition])
+
+  // Position dropdown menu when open
+  const updateMenuPosition = useCallback(() => {
+    const anchor = anchorRef?.current
+    if (!anchor) return
+    const rect = anchor.getBoundingClientRect()
+    const menuWidth = menuRef.current?.offsetWidth ?? 248
+    const estimatedHeight = menuRef.current?.offsetHeight ?? 280
+    const clampedLeft = Math.max(
+      12,
+      Math.min(rect.left, window.innerWidth - menuWidth - 12),
+    )
+    const roomBelow = window.innerHeight - rect.bottom - 16
+    const roomAbove = rect.top - 16
+    if (roomBelow >= estimatedHeight || roomBelow >= roomAbove) {
+      setMenuPos({ left: clampedLeft, top: rect.bottom + 6 })
+    } else {
+      setMenuPos({ left: clampedLeft, bottom: window.innerHeight - rect.top + 6 })
+    }
+  }, [anchorRef])
+
+  useLayoutEffect(() => {
+    if (!open) return
+    updateMenuPosition()
+    const onResizeOrScroll = () => updateMenuPosition()
+    window.addEventListener('resize', onResizeOrScroll)
+    window.addEventListener('scroll', onResizeOrScroll, true)
+    return () => {
+      window.removeEventListener('resize', onResizeOrScroll)
+      window.removeEventListener('scroll', onResizeOrScroll, true)
+    }
+  }, [open, updateMenuPosition, workspaces.length, query])
+
+  // Focus search input (or menu) when opened & dismiss on outside pointer / Escape
+  useEffect(() => {
+    if (!open) return
+    const focusTimer = setTimeout(() => {
+      if (searchInputRef.current) {
+        searchInputRef.current.focus()
+      } else {
+        menuRef.current?.focus()
+      }
+    }, 0)
+
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (!target) return
+      if (menuRef.current?.contains(target)) return
+      if (anchorRef?.current?.contains(target)) return
+      onClose()
+    }
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        onClose()
+        anchorRef?.current?.focus()
+      }
+    }
+
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      clearTimeout(focusTimer)
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [open, onClose, anchorRef])
+
+  const listedWorkspaces = useMemo(() => {
+    const rows = workspaces.map((ws) => ({
+      id: ws.workspaceId,
+      title: workspaceDisplayTitle(ws.title, defaultWorkspaceName),
+      path: ws.path,
+    }))
+    const suffixes = computeDistinguishingSuffixes(rows)
+    return rows.map((row) => ({ ...row, suffix: suffixes.get(row.id) }))
+  }, [workspaces, defaultWorkspaceName])
+
+  const filteredWorkspaces = useMemo(
+    () => listedWorkspaces.filter((row) => matchesQuery(row.title, row.path, query)),
+    [listedWorkspaces, query],
+  )
+
+  const handleRealWorkspacePick = useCallback(
+    (workspaceId: string) => {
+      setAddFlowOpen(false)
+      onClose()
+      void controller.selectWorkspace(workspaceId, onPick)
+    },
+    [controller, onClose, onPick],
+  )
+
+  const handleActivateUnscoped = useCallback(() => {
+    const anchor = anchorRef?.current
+    const sid =
+      anchor
+        ?.closest<HTMLElement>('[data-conversation-session]')
+        ?.getAttribute('data-conversation-session') ?? undefined
+    setChipHovered(false)
+    onClose()
+    void controller.activateUnscoped(sid || undefined)
+  }, [anchorRef, controller, onClose])
+
+  const handleOpenAddWorkspace = useCallback(() => {
+    onClose()
+    setAddFlowOpen(true)
+  }, [onClose])
+
+  const totalNavigable = filteredWorkspaces.length + 2
+
+  const handleMenuKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLElement>) => {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        setHighlightIdx((prev) => (prev + 1) % totalNavigable)
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        setHighlightIdx((prev) => (prev <= 0 ? totalNavigable - 1 : prev - 1))
+      } else if (event.key === 'Enter') {
+        const idx = highlightIdx >= 0 ? highlightIdx : filteredWorkspaces.length > 0 ? 0 : -1
+        if (idx < 0) return
+        event.preventDefault()
+        if (idx < filteredWorkspaces.length) {
+          handleRealWorkspacePick(filteredWorkspaces[idx].id)
+        } else if (idx === filteredWorkspaces.length) {
+          handleOpenAddWorkspace()
+        } else {
+          handleActivateUnscoped()
+        }
+      }
+    },
+    [
+      totalNavigable,
+      highlightIdx,
+      filteredWorkspaces,
+      handleRealWorkspacePick,
+      handleOpenAddWorkspace,
+      handleActivateUnscoped,
+    ],
+  )
+
+  const showSearch = workspaces.length > 1
+
+  return (
+    <>
+      <style>{MENU_CSS}</style>
+      {showDetachControl &&
+        detachPos &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <>
+            <button
+              type="button"
+              className="dsh-unscoped-chip-detach"
+              data-testid="dsh-unscoped-chip-detach"
+              aria-label={detachLabel}
+              style={{
+                left: `${Math.round(detachPos.cx - 11)}px`,
+                top: `${Math.round(detachPos.cy - 11)}px`,
+              }}
+              onPointerEnter={enterHover}
+              onPointerLeave={scheduleLeaveHover}
+              onClick={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                const anchor = anchorRef?.current
+                const sid =
+                  anchor
+                    ?.closest<HTMLElement>('[data-conversation-session]')
+                    ?.getAttribute('data-conversation-session') ?? undefined
+                setChipHovered(false)
+                void controller.activateUnscoped(sid || undefined)
+              }}
+            >
+              <CircleDetachSvg />
+            </button>
+            <div
+              className="dsh-unscoped-tooltip"
+              data-testid="dsh-unscoped-chip-tooltip"
+              role="tooltip"
+              style={{
+                left: `${Math.round(detachPos.cx)}px`,
+                top: `${Math.round(detachPos.chipTop - 6)}px`,
+              }}
+            >
+              {detachLabel}
+            </div>
+          </>,
+          document.body,
+        )}
+
+      {open &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="menu"
+            tabIndex={-1}
+            className="dsh-unscoped-menu"
+            data-testid="dsh-unscoped-menu"
+            style={{
+              left: `${Math.round(menuPos.left)}px`,
+              ...(menuPos.top !== undefined ? { top: `${Math.round(menuPos.top)}px` } : {}),
+              ...(menuPos.bottom !== undefined
+                ? { bottom: `${Math.round(menuPos.bottom)}px` }
+                : {}),
+            }}
+            onKeyDown={handleMenuKeyDown}
+          >
+            {showSearch && (
+              <div className="dsh-unscoped-search-wrap">
+                <SearchSvg />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  className="dsh-unscoped-search-input"
+                  placeholder={t('menu.search')}
+                  aria-label={t('menu.search')}
+                  value={query}
+                  onChange={(e) => {
+                    setQuery(e.target.value)
+                    setHighlightIdx(0)
+                  }}
+                />
+              </div>
+            )}
+
+            <div className="dsh-unscoped-list">
+              {workspaces.length > 0 && filteredWorkspaces.length === 0 ? (
+                <div className="dsh-unscoped-empty">{t('menu.noResults')}</div>
+              ) : (
+                filteredWorkspaces.map((ws, idx) => {
+                  const isSelected = !unscopedActive && selectedId === ws.id
+                  return (
+                    <button
+                      key={ws.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isSelected ? 'true' : 'false'}
+                      data-testid="dsh-unscoped-workspace-item"
+                      data-highlighted={highlightIdx === idx ? 'true' : undefined}
+                      className="dsh-unscoped-item"
+                      title={ws.path}
+                      onPointerEnter={() => setHighlightIdx(idx)}
+                      onClick={() => handleRealWorkspacePick(ws.id)}
+                    >
+                      <span className="dsh-unscoped-item-icon">
+                        <FolderSvg />
+                      </span>
+                      <span className="dsh-unscoped-item-label">
+                        <span className="dsh-unscoped-item-title">{ws.title}</span>
+                        {ws.suffix !== undefined && (
+                          <span className="dsh-unscoped-item-suffix">{ws.suffix}</span>
+                        )}
+                      </span>
+                      {isSelected && (
+                        <span className="dsh-unscoped-item-check">
+                          <CheckSvg />
+                        </span>
+                      )}
+                    </button>
+                  )
+                })
+              )}
+            </div>
+
+            <div className="dsh-unscoped-footer">
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="dsh-unscoped-add-workspace"
+                data-highlighted={
+                  highlightIdx === filteredWorkspaces.length ? 'true' : undefined
+                }
+                className="dsh-unscoped-item"
+                onPointerEnter={() => setHighlightIdx(filteredWorkspaces.length)}
+                onClick={handleOpenAddWorkspace}
+              >
+                <span className="dsh-unscoped-item-icon">
+                  <PlusSvg />
+                </span>
+                <span className="dsh-unscoped-item-label">
+                  <span className="dsh-unscoped-item-title">{t('menu.addWorkspace')}</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={unscopedActive ? 'true' : 'false'}
+                data-testid="dsh-unscoped-menu-item"
+                data-highlighted={
+                  highlightIdx === filteredWorkspaces.length + 1 ? 'true' : undefined
+                }
+                className="dsh-unscoped-item"
+                onPointerEnter={() => setHighlightIdx(filteredWorkspaces.length + 1)}
+                onClick={handleActivateUnscoped}
+              >
+                <span className="dsh-unscoped-item-icon">
+                  <CrossSvg />
+                </span>
+                <span className="dsh-unscoped-item-label">
+                  <span className="dsh-unscoped-item-title">{t('menu.dontUseWorkspace')}</span>
+                </span>
+                {unscopedActive && (
+                  <span className="dsh-unscoped-item-check">
+                    <CheckSvg />
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>,
+          document.body,
+        )}
+
+      {renderFactorySlot('workspace.picker', {
+        open: addFlowOpen,
+        addOnly: true,
+        anchorRef,
+        onPick: handleRealWorkspacePick,
+        onClose: () => setAddFlowOpen(false),
+      })}
+    </>
+  )
+}

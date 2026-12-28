@@ -410,3 +410,91 @@ test('failed receipt restaging removes newly allocated empty directory so zero o
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 })
+
+test('materialize handles Cordis proxy missing-service trap, unconfigured default model getter throw, and commands /plan fallback', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-unscoped-isolated-'))
+  const host = createFakeHost(tmp)
+  try {
+    // Remove direct planMode service (simulating preset-level isolate: { planMode: true })
+    delete host.ctx.planMode
+    const executedCommands = []
+    const commandsSvc = {
+      async execute(agent, line) {
+        executedCommands.push({ id: agent.id, line })
+        agent.session.planActive = line.trim() !== '/plan off'
+        return { commandId: 'cmd-1', result: { kind: 'success', text: 'ok' } }
+      },
+    }
+    host.ctx.sessionController.projections = async ({ sessionId }) => {
+      const a = host.agentsById.get(sessionId)
+      return {
+        kind: 'sequenced',
+        asOfSeq: 0,
+        values: { plan: { active: Boolean(a?.session?.planActive), pending: false } },
+      }
+    }
+
+    const baseServices = {
+      webServer: host.ctx.webServer,
+      sessionController: host.ctx.sessionController,
+      agents: host.ctx.agents,
+      fileUploads: host.ctx.fileUploads,
+      permissionPresets: host.ctx.permissionPresets,
+      commands: commandsSvc,
+    }
+    // Wrap ctx in a strict Cordis-style Proxy that throws if uninjected property is read directly
+    const strictCtx = new Proxy(
+      {
+        get(key) {
+          return baseServices[key]
+        },
+        effect: host.ctx.effect,
+        webServer: host.ctx.webServer,
+        sessionController: host.ctx.sessionController,
+      },
+      {
+        get(target, prop, receiver) {
+          if (prop in target || typeof prop === 'symbol') {
+            return Reflect.get(target, prop, receiver)
+          }
+          throw new Error(`cannot get property "${String(prop)}" without inject`)
+        },
+      },
+    )
+
+    const origCreate = host.ctx.sessionController.create
+    host.ctx.sessionController.create = async (req) => {
+      const created = await origCreate(req)
+      const target = host.agentsById.get(created.sessionId)
+      target.model.current = () => {
+        throw new TypeError("Cannot read properties of undefined (reading 'provider')")
+      }
+      return created
+    }
+
+    apply(strictCtx, {})
+    const source = host.makeAgent('session-no-provider', { planActive: true })
+    source.model.current = () => {
+      throw new TypeError("Cannot read properties of undefined (reading 'provider')")
+    }
+
+    const res = await host.invokeHttp({
+      peer: { principal: { kind: 'owner' } },
+      body: JSON.stringify({
+        sourceSessionId: 'session-no-provider',
+        restoreBaseline: { planActive: false },
+      }),
+    })
+    assert.equal(res.status, 200, JSON.stringify(res.json))
+    const target = host.agentsById.get(res.json.sessionId)
+    assert.equal(target.session.planActive, true)
+    assert.equal(source.session.planActive, false)
+    assert.deepEqual(executedCommands, [
+      { id: target.id, line: '/plan' },
+      { id: 'session-no-provider', line: '/plan off' },
+    ])
+  } finally {
+    host.restoreEnv()
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})

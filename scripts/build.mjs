@@ -28,13 +28,29 @@ await build({
   sourcemap: false,
 })
 
-await build({
+const clientResult = await build({
   entryPoints: [path.join(SRC_DIR, 'client.tsx')],
-  outfile: path.join(CLIENT_DIR, 'client.js'),
   platform: 'browser',
-  format: 'iife',
+  format: 'cjs',
   target: 'es2022',
   bundle: true,
+  write: false,
   sourcemap: false,
-  external: ['react', 'react-dom'],
+  external: ['react', 'react-dom', 'react/jsx-runtime'],
 })
+
+const cjsBody = clientResult.outputFiles[0].text
+const wrappedClient = [
+  'window.__ModuleLoader__.load({',
+  '  id: "dsh-unscoped",',
+  '  factory(require) {',
+  '    var module = { exports: {} };',
+  '    var exports = module.exports;',
+  cjsBody,
+  '    return module.exports;',
+  '  },',
+  '});',
+  '',
+].join('\n')
+
+fs.writeFileSync(path.join(CLIENT_DIR, 'client.js'), wrappedClient, 'utf8')

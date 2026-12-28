@@ -150,8 +150,61 @@ function parseMaterializeRequest(raw: unknown): Required<Pick<MaterializeRequest
   }
 }
 
-function getService(ctx: Record<string, any>, key: string): any {
-  return (typeof ctx.get === 'function' ? ctx.get(key) : undefined) ?? ctx[key]
+function getService(ctx: Record<string, any> | undefined, key: string): any {
+  if (!ctx) return undefined
+  if (typeof ctx.get === 'function') return ctx.get(key)
+  return ctx[key]
+}
+
+function getAgentService(ctx: Record<string, any>, agent: any, key: string): any {
+  return getService(agent?.ctx, key) ?? getService(ctx, key)
+}
+
+async function readAgentPlanActive(ctx: Record<string, any>, agent: any): Promise<boolean> {
+  const planMode = getAgentService(ctx, agent, 'planMode')
+  if (typeof planMode?.get === 'function') {
+    const state = planMode.get(agent)
+    return Boolean(state?.pending ?? state?.active)
+  }
+  const sessionController = getService(ctx, 'sessionController')
+  if (typeof sessionController?.projections === 'function') {
+    try {
+      const proj = await sessionController.projections(
+        { sessionId: agent.id },
+        new AbortController().signal,
+      )
+      const planView = proj?.values?.plan
+      if (planView && typeof planView === 'object') {
+        return Boolean(planView.active || planView.pending)
+      }
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+async function writeAgentPlanActive(
+  ctx: Record<string, any>,
+  agent: any,
+  wanted: boolean,
+): Promise<void> {
+  const planMode = getAgentService(ctx, agent, 'planMode')
+  if (typeof planMode?.set === 'function') {
+    planMode.set(agent, wanted)
+    return
+  }
+  const current = await readAgentPlanActive(ctx, agent)
+  if (current === wanted) return
+  const commands = getAgentService(ctx, agent, 'commands')
+  if (typeof commands?.execute === 'function') {
+    await commands.execute(
+      agent,
+      wanted ? '/plan' : '/plan off',
+      [],
+      new AbortController().signal,
+    )
+  }
 }
 
 async function resolveLiveAgent(ctx: Record<string, any>, sessionId: string): Promise<any | undefined> {
@@ -177,10 +230,16 @@ function isAgentSessionBlank(ctx: Record<string, any>, agent: any): boolean {
 }
 
 function readAgentModelSelection(agent: any): ModelSelectionSnapshot | undefined {
-  const raw =
-    agent?.model?.current?.() ??
-    agent?.model?.currentSelection?.() ??
-    agent?.model?.selection
+  let raw: any
+  try {
+    raw =
+      agent?.model?.recordedSelection?.() ??
+      agent?.model?.current?.() ??
+      agent?.model?.currentSelection?.() ??
+      agent?.model?.selection
+  } catch {
+    raw = undefined
+  }
   if (!raw || typeof raw.provider !== 'string' || typeof raw.model !== 'string') {
     return undefined
   }
@@ -228,11 +287,10 @@ async function applyBaselineToBlankSource(
   if (baseline.modelSelection) {
     await writeAgentModelSelection(ctx, sourceAgent, baseline.modelSelection)
   }
-  const planMode = getService(ctx, 'planMode')
-  if (typeof baseline.planActive === 'boolean' && typeof planMode?.set === 'function') {
-    planMode.set(sourceAgent, baseline.planActive)
+  if (typeof baseline.planActive === 'boolean') {
+    await writeAgentPlanActive(ctx, sourceAgent, baseline.planActive)
   }
-  const permissionPresets = getService(ctx, 'permissionPresets')
+  const permissionPresets = getAgentService(ctx, sourceAgent, 'permissionPresets')
   if (
     typeof baseline.permissionPreset === 'string' &&
     baseline.permissionPreset.length > 0 &&
@@ -324,23 +382,20 @@ export async function executeMaterializeOrRestore(
         await writeAgentModelSelection(ctx, targetAgent, sourceModel)
       }
 
-      const planMode = getService(ctx, 'planMode')
-      if (typeof planMode?.get === 'function' && typeof planMode?.set === 'function') {
-        const planState = planMode.get(sourceAgent)
-        const planWanted = Boolean(planState?.pending ?? planState?.active)
-        if (planWanted) {
-          planMode.set(targetAgent, true)
-        }
+      const planWanted = await readAgentPlanActive(ctx, sourceAgent)
+      if (planWanted) {
+        await writeAgentPlanActive(ctx, targetAgent, true)
       }
 
-      const permissionPresets = getService(ctx, 'permissionPresets')
+      const sourcePerms = getAgentService(ctx, sourceAgent, 'permissionPresets')
+      const targetPerms = getAgentService(ctx, targetAgent, 'permissionPresets')
       if (
-        typeof permissionPresets?.current === 'function' &&
-        typeof permissionPresets?.set === 'function'
+        typeof sourcePerms?.current === 'function' &&
+        typeof targetPerms?.set === 'function'
       ) {
-        const preset = permissionPresets.current(sourceAgent.session)
+        const preset = sourcePerms.current(sourceAgent.session)
         if (typeof preset === 'string' && preset.length > 0 && preset !== 'custom') {
-          permissionPresets.set(targetAgent.session, preset)
+          targetPerms.set(targetAgent.session, preset)
         }
       }
 
