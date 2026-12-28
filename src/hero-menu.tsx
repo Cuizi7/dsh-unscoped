@@ -125,12 +125,10 @@ const MENU_CSS = `
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
-  transition: transform 100ms ease, opacity 100ms ease;
 }
-.dsh-unscoped-chip-detach:hover,
 .dsh-unscoped-chip-detach:focus-visible {
-  outline: none;
-  transform: scale(1.06);
+  outline: 1.5px solid var(--dsw-alias-label-primary);
+  outline-offset: 1px;
 }
 .dsh-unscoped-tooltip {
   position: fixed;
@@ -371,6 +369,10 @@ function CircleDetachSvg() {
   )
 }
 
+function isPointInsideRect(x: number, y: number, rect: DOMRect): boolean {
+  return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
+}
+
 function findChipLabelSpan(chip: HTMLElement): HTMLElement | null {
   for (const child of Array.from(chip.children)) {
     if (child.tagName === 'SPAN' && !child.id.endsWith('-mark')) {
@@ -401,7 +403,9 @@ export function HeroUnscopedWorkspaceSlot({
 
   const [query, setQuery] = useState('')
   const [addFlowOpen, setAddFlowOpen] = useState(false)
-  const [chipHovered, setChipHovered] = useState(false)
+  const [chipPointerHovered, setChipPointerHovered] = useState(false)
+  const [chipFocusHovered, setChipFocusHovered] = useState(false)
+  const chipHovered = chipPointerHovered || chipFocusHovered
   const [detachPos, setDetachPos] = useState<{ cx: number; cy: number; chipTop: number } | null>(
     null,
   )
@@ -413,18 +417,24 @@ export function HeroUnscopedWorkspaceSlot({
   const [highlightIdx, setHighlightIdx] = useState<number>(-1)
 
   const menuRef = useRef<HTMLDivElement>(null)
+  const detachBtnRef = useRef<HTMLButtonElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
-  const hoverLeaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null)
   const savedAriaLabelRef = useRef<string | null>(null)
 
   const defaultWorkspaceName = t('menu.defaultWorkspace')
   const unscopedChipLabel = t('chip.unscopedLabel')
   const detachLabel = t('chip.detach')
 
-  // Reset search query when menu closes
+  // Reset search query when menu closes; clear hover state when menu opens
   useEffect(() => {
-    if (!open && query !== '') setQuery('')
-    if (!open) setHighlightIdx(-1)
+    if (open) {
+      setChipPointerHovered(false)
+      setChipFocusHovered(false)
+    } else {
+      if (query !== '') setQuery('')
+      setHighlightIdx(-1)
+    }
   }, [open, query])
 
   // Track active conversation sessionId from closest [data-conversation-session]
@@ -492,41 +502,98 @@ export function HeroUnscopedWorkspaceSlot({
     }
   }, [anchorRef])
 
-  const enterHover = useCallback(() => {
-    if (hoverLeaveTimer.current) {
-      clearTimeout(hoverLeaveTimer.current)
-      hoverLeaveTimer.current = null
-    }
+  const syncDetachPosition = useCallback(() => {
     const pos = measureDetachPosition()
-    if (pos) setDetachPos(pos)
-    setChipHovered(true)
+    if (!pos) return
+    setDetachPos((prev) =>
+      prev &&
+      prev.cx === pos.cx &&
+      prev.cy === pos.cy &&
+      prev.chipTop === pos.chipTop
+        ? prev
+        : pos,
+    )
   }, [measureDetachPosition])
-
-  const scheduleLeaveHover = useCallback(() => {
-    if (hoverLeaveTimer.current) clearTimeout(hoverLeaveTimer.current)
-    hoverLeaveTimer.current = setTimeout(() => {
-      setChipHovered(false)
-    }, 65)
-  }, [])
 
   useEffect(() => {
     const anchor = anchorRef?.current
     if (!anchor) return
-    const onEnter = () => enterHover()
-    const onLeave = () => scheduleLeaveHover()
-    anchor.addEventListener('pointerenter', onEnter)
-    anchor.addEventListener('pointerleave', onLeave)
-    anchor.addEventListener('focusin', onEnter)
-    anchor.addEventListener('focusout', onLeave)
+    const onPointerEnterOrMove = (event: PointerEvent) => {
+      if (event.pointerType === 'touch') return
+      lastPointerRef.current = { x: event.clientX, y: event.clientY }
+      syncDetachPosition()
+      setChipPointerHovered(true)
+    }
+    const onFocusIn = () => {
+      if (!anchor.matches(':focus-visible')) return
+      syncDetachPosition()
+      setChipFocusHovered(true)
+    }
+    const onFocusOut = (event: FocusEvent) => {
+      const next = event.relatedTarget as Node | null
+      if (next && (anchor.contains(next) || detachBtnRef.current?.contains(next))) return
+      setChipFocusHovered(false)
+    }
+    // Note: Do NOT dismiss on anchor `pointerleave`! Mounting the portaled ⊗ button
+    // directly over anchor's folder icon occludes anchor under a stationary cursor,
+    // causing Chromium's vsync hover recomputation to fire `pointerleave` on anchor.
+    // Pointer exit is tracked geometrically via union(anchorRect, detachRect) below.
+    anchor.addEventListener('pointerenter', onPointerEnterOrMove)
+    anchor.addEventListener('pointermove', onPointerEnterOrMove)
+    anchor.addEventListener('focusin', onFocusIn)
+    anchor.addEventListener('focusout', onFocusOut)
     return () => {
-      anchor.removeEventListener('pointerenter', onEnter)
-      anchor.removeEventListener('pointerleave', onLeave)
-      anchor.removeEventListener('focusin', onEnter)
-      anchor.removeEventListener('focusout', onLeave)
-      if (hoverLeaveTimer.current) clearTimeout(hoverLeaveTimer.current)
+      anchor.removeEventListener('pointerenter', onPointerEnterOrMove)
+      anchor.removeEventListener('pointermove', onPointerEnterOrMove)
+      anchor.removeEventListener('focusin', onFocusIn)
+      anchor.removeEventListener('focusout', onFocusOut)
       anchor.removeAttribute('data-dsh-unscoped-hover')
     }
-  }, [anchorRef, enterHover, scheduleLeaveHover])
+  }, [anchorRef, syncDetachPosition])
+
+  useEffect(() => {
+    if (!chipPointerHovered) return
+    const isInsideHoverZone = (x: number, y: number): boolean => {
+      const anchor = anchorRef?.current
+      if (anchor && isPointInsideRect(x, y, anchor.getBoundingClientRect())) {
+        return true
+      }
+      const detach = detachBtnRef.current
+      if (detach && isPointInsideRect(x, y, detach.getBoundingClientRect())) {
+        return true
+      }
+      return false
+    }
+    const onWindowPointerMove = (event: PointerEvent) => {
+      if (event.pointerType === 'touch') return
+      lastPointerRef.current = { x: event.clientX, y: event.clientY }
+      if (!isInsideHoverZone(event.clientX, event.clientY)) {
+        setChipPointerHovered(false)
+      }
+    }
+    const onWindowLeaveOrBlur = () => {
+      setChipPointerHovered(false)
+    }
+    const onScrollOrResize = () => {
+      syncDetachPosition()
+      const last = lastPointerRef.current
+      if (last && !isInsideHoverZone(last.x, last.y)) {
+        setChipPointerHovered(false)
+      }
+    }
+    window.addEventListener('pointermove', onWindowPointerMove, { passive: true })
+    document.documentElement.addEventListener('pointerleave', onWindowLeaveOrBlur)
+    window.addEventListener('blur', onWindowLeaveOrBlur)
+    window.addEventListener('scroll', onScrollOrResize, true)
+    window.addEventListener('resize', onScrollOrResize)
+    return () => {
+      window.removeEventListener('pointermove', onWindowPointerMove)
+      document.documentElement.removeEventListener('pointerleave', onWindowLeaveOrBlur)
+      window.removeEventListener('blur', onWindowLeaveOrBlur)
+      window.removeEventListener('scroll', onScrollOrResize, true)
+      window.removeEventListener('resize', onScrollOrResize)
+    }
+  }, [chipPointerHovered, anchorRef, syncDetachPosition])
 
   const showDetachControl =
     chipHovered && !unscopedActive && selectedId !== undefined && !open
@@ -536,12 +603,11 @@ export function HeroUnscopedWorkspaceSlot({
     if (!anchor) return
     if (showDetachControl) {
       anchor.setAttribute('data-dsh-unscoped-hover', 'true')
-      const pos = measureDetachPosition()
-      if (pos) setDetachPos(pos)
+      syncDetachPosition()
     } else {
       anchor.removeAttribute('data-dsh-unscoped-hover')
     }
-  }, [anchorRef, showDetachControl, measureDetachPosition])
+  }, [anchorRef, showDetachControl, syncDetachPosition])
 
   // Position dropdown menu when open
   const updateMenuPosition = useCallback(() => {
@@ -641,7 +707,8 @@ export function HeroUnscopedWorkspaceSlot({
       anchor
         ?.closest<HTMLElement>('[data-conversation-session]')
         ?.getAttribute('data-conversation-session') ?? undefined
-    setChipHovered(false)
+    setChipPointerHovered(false)
+    setChipFocusHovered(false)
     onClose()
     void controller.activateUnscoped(sid || undefined).catch(() => {})
   }, [anchorRef, controller, onClose])
@@ -699,6 +766,7 @@ export function HeroUnscopedWorkspaceSlot({
         createPortal(
           <>
             <button
+              ref={detachBtnRef}
               type="button"
               className="dsh-unscoped-chip-detach"
               data-testid="dsh-unscoped-chip-detach"
@@ -707,8 +775,11 @@ export function HeroUnscopedWorkspaceSlot({
                 left: `${Math.round(detachPos.cx - 11)}px`,
                 top: `${Math.round(detachPos.cy - 11)}px`,
               }}
-              onPointerEnter={enterHover}
-              onPointerLeave={scheduleLeaveHover}
+              onBlur={(event) => {
+                const next = event.relatedTarget as Node | null
+                if (next && anchorRef?.current?.contains(next)) return
+                setChipFocusHovered(false)
+              }}
               onClick={(event) => {
                 event.preventDefault()
                 event.stopPropagation()

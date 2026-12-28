@@ -66,14 +66,57 @@ export default async function check({ page, baseUrl, dshHome }) {
   })
 
   // 2. Hover the Hero workspace chip -> Codex-style ⊗ detach button appears over leading folder icon
-  await runWithDialogsCleared(page, () => heroChip.hover({ timeout: 2_000 }))
+  // Regression check: moving directly onto ⊗ and resting stationary / micro-jittering must NOT flicker!
+  await page.mouse.move(0, 0)
+  await page.waitForTimeout(80)
+  await page.evaluate(() => {
+    window.__dshDetachPresenceTransitions = []
+    const obs = new MutationObserver(() => {
+      const present = !!document.querySelector('[data-testid="dsh-unscoped-chip-detach"]')
+      const last = window.__dshDetachPresenceTransitions[window.__dshDetachPresenceTransitions.length - 1]
+      if (!last || last.present !== present) {
+        window.__dshDetachPresenceTransitions.push({ present })
+      }
+    })
+    obs.observe(document.body, { childList: true, subtree: true })
+    window.__dshDetachObs = obs
+  })
+
+  const folderBox = await heroChip.locator('svg').first().boundingBox()
+  assert.ok(folderBox, 'Expected leading folder SVG in Hero workspace chip')
+  const folderCx = folderBox.x + folderBox.width / 2
+  const folderCy = folderBox.y + folderBox.height / 2
+
+  await runWithDialogsCleared(page, () => page.mouse.move(folderCx, folderCy))
   const detachBtn = page.getByTestId('dsh-unscoped-chip-detach')
   await detachBtn.waitFor({ state: 'visible', timeout: 5_000 })
+
+  // Rest completely stationary on ⊗ for 260ms, then micro-jitter 1px across ⊗
+  await page.waitForTimeout(260)
+  for (let step = 0; step < 4; step++) {
+    await page.mouse.move(folderCx + (step % 2 === 0 ? 1 : -1), folderCy)
+    await page.waitForTimeout(55)
+  }
+  const transitionsOnCross = await page.evaluate(() => {
+    window.__dshDetachObs?.disconnect()
+    return window.__dshDetachPresenceTransitions
+  })
+  assert.deepEqual(
+    transitionsOnCross,
+    [{ present: true }],
+    `Expected detach button to stay steadily mounted on ⊗ without flickering, got ${JSON.stringify(transitionsOnCross)}`,
+  )
 
   const tooltip = page.getByTestId('dsh-unscoped-chip-tooltip')
   await tooltip.waitFor({ state: 'visible', timeout: 5_000 })
   const tooltipText = (await tooltip.innerText()).trim()
   assert.match(tooltipText, /不使用工作区|Don't work in a workspace/)
+
+  // Moving pointer outside the chip + detach button must cleanly dismiss ⊗
+  await page.mouse.move(Math.max(2, folderBox.x - 36), folderCy)
+  await detachBtn.waitFor({ state: 'hidden', timeout: 2_000 })
+  await page.mouse.move(folderCx, folderCy)
+  await detachBtn.waitFor({ state: 'visible', timeout: 2_000 })
 
   // 3. Click ⊗ -> enters unscoped draft mode WITHOUT opening dropdown, WITHOUT locking composer, and WITHOUT creating empty dirs on disk
   await detachBtn.click()
