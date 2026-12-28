@@ -1,0 +1,20 @@
+{
+  "meta": {
+    "title": "Unscoped sessions",
+    "description": "Start conversations without attaching to a workspace directly from the New session workspace chip (hover the folder icon and click ⊗) or workspace menu (Don't work in a workspace). Each unscoped conversation creates an isolated 0700 working directory under $DSH_HOME/unscoped-sessions when the first message is sent and appears natively under Ungrouped."
+  },
+  "chip": {
+    "detach": "Don't work in a workspace",
+    "unscopedLabel": "No workspace"
+  },
+  "menu": {
+    "search": "Search workspaces",
+    "noResults": "No matching workspaces",
+    "addWorkspace": "Add workspace…",
+    "dontUseWorkspace": "Don't work in a workspace",
+    "defaultWorkspace": "Default workspace"
+  },
+  "error": {
+    "materializeFailed": "Failed to create unscoped session directory"
+  }
+}
