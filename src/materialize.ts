@@ -175,7 +175,11 @@ async function readAgentPlanActive(ctx: Record<string, any>, agent: any): Promis
       )
       const planView = proj?.values?.plan
       if (planView && typeof planView === 'object') {
-        return Boolean(planView.active || planView.pending)
+        return typeof planView.pending === 'boolean'
+          ? planView.pending
+            ? !Boolean(planView.active)
+            : Boolean(planView.active)
+          : Boolean(planView.active)
       }
     } catch {
       return false
@@ -226,7 +230,7 @@ function isAgentSessionBlank(ctx: Record<string, any>, agent: any): boolean {
     const boundary = agents.turnBoundaryOf(agent.session)
     return boundary.openTurnStartSeq === null && boundary.lastTurn === 0
   }
-  return true
+  return false
 }
 
 function readAgentModelSelection(agent: any): ModelSelectionSnapshot | undefined {
@@ -332,33 +336,48 @@ export async function executeMaterializeOrRestore(
   const fileUploads = getService(ctx, 'fileUploads')
   const resolvedAttachments = new Map<string, unknown>()
 
+  if (uniqueReceiptIds.length > 0) {
+    if (!sourceAgent || !sourceIsBlank || typeof fileUploads?.resolve !== 'function') {
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          code: 'invalid-receipt',
+          message: 'Staged attachments require a live blank source session',
+        },
+      }
+    }
+    for (const receiptId of uniqueReceiptIds) {
+      const staged = fileUploads.resolve(sourceAgent, receiptId)
+      if (staged === undefined) {
+        return {
+          status: 400,
+          body: {
+            ok: false,
+            code: 'invalid-receipt',
+            message: `Receipt "${receiptId}" is not staged on the source session`,
+          },
+        }
+      }
+      resolvedAttachments.set(receiptId, staged)
+    }
+  }
+
+  const sessionController = getService(ctx, 'sessionController')
+  if (typeof sessionController?.create !== 'function') {
+    return {
+      status: 500,
+      body: {
+        ok: false,
+        code: 'materialize-failed',
+        message: 'sessionController.create is unavailable',
+      },
+    }
+  }
+
   const cwd = await allocateUnscopedSessionDir({ rootDir: config?.rootDir })
   let committed = false
   try {
-    if (uniqueReceiptIds.length > 0) {
-      if (!sourceAgent || !sourceIsBlank || typeof fileUploads?.resolve !== 'function') {
-        throw new BadRequestError(
-          'invalid-receipt',
-          'Staged attachments require a live blank source session',
-        )
-      }
-      for (const receiptId of uniqueReceiptIds) {
-        const staged = fileUploads.resolve(sourceAgent, receiptId)
-        if (staged === undefined) {
-          throw new BadRequestError(
-            'invalid-receipt',
-            `Receipt "${receiptId}" is not staged on the source session`,
-          )
-        }
-        resolvedAttachments.set(receiptId, staged)
-      }
-    }
-
-    const sessionController = getService(ctx, 'sessionController')
-    if (typeof sessionController?.create !== 'function') {
-      throw new Error('sessionController.create is unavailable')
-    }
-
     const created = await sessionController.create({
       cwd,
       ...(req.agentPreset !== undefined ? { agentPreset: req.agentPreset } : {}),
@@ -398,11 +417,14 @@ export async function executeMaterializeOrRestore(
           targetPerms.set(targetAgent.session, preset)
         }
       }
-
-      await applyBaselineToBlankSource(ctx, sourceAgent, req.restoreBaseline)
     }
 
     committed = true
+
+    if (sourceIsBlank && req.restoreBaseline) {
+      await applyBaselineToBlankSource(ctx, sourceAgent, req.restoreBaseline).catch(() => {})
+    }
+
     return {
       status: 200,
       body: {

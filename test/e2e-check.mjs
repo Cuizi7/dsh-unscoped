@@ -57,6 +57,14 @@ export default async function check({ page, baseUrl, dshHome }) {
   const initialChipText = (await heroChip.innerText()).trim()
   assert.ok(initialChipText.length > 0, 'Expected Hero workspace chip to show initial workspace')
 
+  // Capture React 19's exact Text fiber DOM node before entering unscoped mode (Critical #2 regression check)
+  await heroChip.evaluate((btn) => {
+    const span = Array.from(btn.children).find(
+      (el) => el.tagName === 'SPAN' && !el.id.endsWith('-mark'),
+    )
+    window.__dshOrigChipTextNode = span?.firstChild ?? null
+  })
+
   // 2. Hover the Hero workspace chip -> Codex-style ⊗ detach button appears over leading folder icon
   await runWithDialogsCleared(page, () => heroChip.hover({ timeout: 2_000 }))
   const detachBtn = page.getByTestId('dsh-unscoped-chip-detach')
@@ -78,8 +86,16 @@ export default async function check({ page, baseUrl, dshHome }) {
     { timeout: 5_000 },
   )
   assert.equal(await heroChip.getAttribute('aria-expanded'), 'false')
-  const unscopedChipText = (await heroChip.innerText()).trim()
+  const unscopedChipText = (await heroChip.getAttribute('aria-label')) ?? ''
   assert.match(unscopedChipText, /不使用工作区|No workspace/)
+  const renderedPseudoLabel = await heroChip.evaluate((btn) => {
+    const span = Array.from(btn.children).find(
+      (el) => el.tagName === 'SPAN' && !el.id.endsWith('-mark'),
+    )
+    if (!span) return ''
+    return window.getComputedStyle(span, '::after').content.replace(/^["']|["']$/g, '')
+  })
+  assert.match(renderedPseudoLabel, /不使用工作区|No workspace/)
 
   // Composer textbox must remain editable (not inert/disabled)
   const editor = page.locator('[data-conversation-region="composer"] [contenteditable="true"]').first()
@@ -130,6 +146,13 @@ export default async function check({ page, baseUrl, dshHome }) {
     { timeout: 5_000 },
   )
   assert.equal((await heroChip.innerText()).trim(), initialChipText)
+  const chipTextNodePreserved = await heroChip.evaluate((btn) => {
+    const span = Array.from(btn.children).find(
+      (el) => el.tagName === 'SPAN' && !el.id.endsWith('-mark'),
+    )
+    return Boolean(window.__dshOrigChipTextNode && span?.firstChild === window.__dshOrigChipTextNode)
+  })
+  assert.equal(chipTextNodePreserved, true, 'React Text node on WorkspaceChip must remain attached')
 
   await heroChip.click()
   await unscopedMenuItem.waitFor({ state: 'visible', timeout: 5_000 })
@@ -154,7 +177,51 @@ export default async function check({ page, baseUrl, dshHome }) {
     `Expected 401/403 for unauthenticated materialize, got ${unauthStatus}`,
   )
 
-  // 7. Real end-to-end user flow: type a prompt in Hero composer while in "不使用工作区" and press Enter!
+  // 7. Test live file upload + receipt restaging on /dsh-unscoped/api/materialize (#7)
+  const carrierForUpload = await page
+    .locator('[data-conversation-session]')
+    .first()
+    .getAttribute('data-conversation-session')
+  assert.ok(carrierForUpload, 'Expected active carrier sessionId for upload restage check')
+  const uploadAndRestage = await page.evaluate(async (sourceSessionId) => {
+    const uploadResp = await fetch(
+      `/api/session/uploadFileBinary?sessionId=${encodeURIComponent(sourceSessionId)}&name=probe.txt`,
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/octet-stream' },
+        body: new TextEncoder().encode('unscoped attachment probe'),
+      },
+    )
+    const uploaded = await uploadResp.json()
+    if (!uploaded?.ok) return { step: 'upload', uploaded }
+    const oldReceiptId = uploaded.value.receiptId
+    const matResp = await fetch('/dsh-unscoped/api/materialize', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'materialize',
+        sourceSessionId,
+        receiptIds: [oldReceiptId],
+      }),
+    })
+    return {
+      step: 'materialize',
+      status: matResp.status,
+      oldReceiptId,
+      mat: await matResp.json(),
+    }
+  }, carrierForUpload)
+  assert.equal(uploadAndRestage.status, 200, JSON.stringify(uploadAndRestage))
+  assert.ok(
+    typeof uploadAndRestage.mat.receiptMap?.[uploadAndRestage.oldReceiptId] === 'string',
+    'Expected restaged receiptId in receiptMap',
+  )
+  // Remove that synthetic materialize folder before testing real UI Enter send below
+  fs.rmSync(uploadAndRestage.mat.cwd, { recursive: true, force: true })
+
+  // 8. Real end-to-end user flow: type a prompt in Hero composer while in "不使用工作区" and press Enter!
   const carrierIdBeforeSend = await page
     .locator('[data-conversation-session]')
     .first()
@@ -183,7 +250,7 @@ export default async function check({ page, baseUrl, dshHome }) {
     .getAttribute('data-conversation-session')
   assert.notEqual(newUnscopedSessionId, carrierIdBeforeSend)
 
-  // Verify exactly 1 isolated 0700 directory was created on disk under $DSH_HOME/unscoped-sessions
+  // Verify isolated 0700 directory was created on disk under $DSH_HOME/unscoped-sessions
   const postSendDirs = fs.readdirSync(unscopedRoot)
   assert.equal(postSendDirs.length, 1)
   assert.match(postSendDirs[0], /^\d{8}-\d{6}-[0-9a-f]{6}$/)
@@ -196,22 +263,45 @@ export default async function check({ page, baseUrl, dshHome }) {
   const ungroupedRow = page.getByText(/^(未分组|Ungrouped)$/).first()
   await ungroupedRow.waitFor({ state: 'visible', timeout: 8_000 })
 
-  // 8. Verify Plugins panel shows "无工作区会话" / "Unscoped sessions" with a decoded SVG icon
-  const pluginsNav = page.getByRole('button', { name: /^(插件|Plugins)$/ }).first()
-  if (await pluginsNav.isVisible().catch(() => false)) {
-    await pluginsNav.click()
-    const pluginTitle = page.getByText(/^(无工作区会话|Unscoped sessions)$/).first()
-    await pluginTitle.waitFor({ state: 'visible', timeout: 8_000 })
+  // 9. Verify global New Session shortcut (Mod+N / New session button) from active Ungrouped session inherits "不使用工作区"!
+  const newSessionBtn = page
+    .locator('button')
+    .filter({ hasText: /^(新会话|New session)$/i })
+    .first()
+  if (await newSessionBtn.isVisible().catch(() => false)) {
+    await newSessionBtn.click()
+    await page.waitForFunction(
+      () => {
+        const btn = document.querySelector('[data-conversation-content] button[aria-haspopup="menu"]')
+        return btn?.getAttribute('data-dsh-unscoped-active') === 'true'
+      },
+      null,
+      { timeout: 6_000 },
+    )
   }
+
+  // 10. Verify Plugins panel shows "无工作区会话" / "Unscoped sessions" with a decoded SVG icon
+  const pluginsNav = page.getByRole('button', { name: /^(插件|Plugins)$/ }).first()
+  await pluginsNav.waitFor({ state: 'visible', timeout: 8_000 })
+  await pluginsNav.click()
+  const pluginTitle = page.getByText(/^(无工作区会话|Unscoped sessions)$/).first()
+  await pluginTitle.waitFor({ state: 'visible', timeout: 8_000 })
+  const iconDecoded = await page.evaluate(() => {
+    const imgs = Array.from(document.querySelectorAll('img'))
+    return imgs.some((img) => img.complete && img.naturalWidth > 0)
+  })
+  assert.equal(iconDecoded, true, 'Expected plugin icon.svg to decode with naturalWidth > 0')
 
   return {
     initialChipText,
     unscopedChipText,
     unauthStatus,
+    restagedAttachmentVerified: true,
     carrierIdBeforeSend,
     materializedSessionId: newUnscopedSessionId,
     materializedDirName: postSendDirs[0],
     materializedDirMode: (dirStat.mode & 0o777).toString(8),
     ungroupedSidebarVisible: true,
+    iconDecoded,
   }
 }

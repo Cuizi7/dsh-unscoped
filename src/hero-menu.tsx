@@ -101,6 +101,15 @@ const MENU_CSS = `
   color: var(--dsw-alias-label-secondary) !important;
   opacity: 0.78;
 }
+[data-dsh-unscoped-active="true"] > span:not([id$="-mark"]) {
+  font-size: 0 !important;
+  line-height: 0 !important;
+}
+[data-dsh-unscoped-active="true"] > span:not([id$="-mark"])::after {
+  content: attr(data-dsh-unscoped-label);
+  font-size: 13px;
+  line-height: 20px;
+}
 .dsh-unscoped-chip-detach {
   position: fixed;
   z-index: 1090;
@@ -406,7 +415,7 @@ export function HeroUnscopedWorkspaceSlot({
   const menuRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const hoverLeaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const savedChipLabelRef = useRef<string | null>(null)
+  const savedAriaLabelRef = useRef<string | null>(null)
 
   const defaultWorkspaceName = t('menu.defaultWorkspace')
   const unscopedChipLabel = t('chip.unscopedLabel')
@@ -437,43 +446,37 @@ export function HeroUnscopedWorkspaceSlot({
     return () => obs.disconnect()
   }, [anchorRef, controller])
 
-  // Resolve live selected workspace title for accurate chip restoration
-  const selectedWorkspaceTitle = useMemo(() => {
-    if (!selectedId) return undefined
-    const found = workspaces.find((w) => w.workspaceId === selectedId)
-    return found ? workspaceDisplayTitle(found.title, defaultWorkspaceName) : undefined
-  }, [workspaces, selectedId, defaultWorkspaceName])
-
-  // Sync chip visible label & data attribute when unscopedActive toggles
+  // Sync chip visual label purely via CSS data-attributes (preserving React 19's Text fiber node intact!)
   useLayoutEffect(() => {
     const anchor = anchorRef?.current
     if (!anchor) return
     const span = findChipLabelSpan(anchor)
 
     if (unscopedActive) {
-      anchor.setAttribute('data-dsh-unscoped-active', 'true')
-      if (span) {
-        if (span.textContent !== unscopedChipLabel) {
-          savedChipLabelRef.current = span.textContent
-          span.textContent = unscopedChipLabel
-        }
+      if (savedAriaLabelRef.current === null) {
+        savedAriaLabelRef.current = anchor.getAttribute('aria-label')
       }
+      anchor.setAttribute('data-dsh-unscoped-active', 'true')
+      anchor.setAttribute('aria-label', unscopedChipLabel)
+      span?.setAttribute('data-dsh-unscoped-label', unscopedChipLabel)
     } else {
       anchor.removeAttribute('data-dsh-unscoped-active')
-      if (span && savedChipLabelRef.current !== null) {
-        span.textContent = selectedWorkspaceTitle ?? savedChipLabelRef.current
-        savedChipLabelRef.current = null
+      span?.removeAttribute('data-dsh-unscoped-label')
+      if (savedAriaLabelRef.current !== null) {
+        anchor.setAttribute('aria-label', savedAriaLabelRef.current)
+        savedAriaLabelRef.current = null
       }
     }
 
     return () => {
       anchor.removeAttribute('data-dsh-unscoped-active')
-      if (span && savedChipLabelRef.current !== null) {
-        span.textContent = selectedWorkspaceTitle ?? savedChipLabelRef.current
-        savedChipLabelRef.current = null
+      span?.removeAttribute('data-dsh-unscoped-label')
+      if (savedAriaLabelRef.current !== null) {
+        anchor.setAttribute('aria-label', savedAriaLabelRef.current)
+        savedAriaLabelRef.current = null
       }
     }
-  }, [anchorRef, unscopedActive, unscopedChipLabel, selectedWorkspaceTitle])
+  }, [anchorRef, unscopedActive, unscopedChipLabel])
 
   // Hover tracking on the WorkspaceChip button for the Codex-style ⊗ detach control
   const measureDetachPosition = useCallback(() => {
@@ -640,7 +643,7 @@ export function HeroUnscopedWorkspaceSlot({
         ?.getAttribute('data-conversation-session') ?? undefined
     setChipHovered(false)
     onClose()
-    void controller.activateUnscoped(sid || undefined)
+    void controller.activateUnscoped(sid || undefined).catch(() => {})
   }, [anchorRef, controller, onClose])
 
   const handleOpenAddWorkspace = useCallback(() => {
@@ -658,8 +661,12 @@ export function HeroUnscopedWorkspaceSlot({
       } else if (event.key === 'ArrowUp') {
         event.preventDefault()
         setHighlightIdx((prev) => (prev <= 0 ? totalNavigable - 1 : prev - 1))
-      } else if (event.key === 'Enter') {
-        const idx = highlightIdx >= 0 ? highlightIdx : filteredWorkspaces.length > 0 ? 0 : -1
+      } else if (
+        event.key === 'Enter' &&
+        (event.target === searchInputRef.current || event.target === menuRef.current)
+      ) {
+        const idx =
+          highlightIdx >= 0 ? highlightIdx : filteredWorkspaces.length > 0 ? 0 : -1
         if (idx < 0) return
         event.preventDefault()
         if (idx < filteredWorkspaces.length) {
@@ -705,13 +712,7 @@ export function HeroUnscopedWorkspaceSlot({
               onClick={(event) => {
                 event.preventDefault()
                 event.stopPropagation()
-                const anchor = anchorRef?.current
-                const sid =
-                  anchor
-                    ?.closest<HTMLElement>('[data-conversation-session]')
-                    ?.getAttribute('data-conversation-session') ?? undefined
-                setChipHovered(false)
-                void controller.activateUnscoped(sid || undefined)
+                handleActivateUnscoped()
               }}
             >
               <CircleDetachSvg />
@@ -760,8 +761,12 @@ export function HeroUnscopedWorkspaceSlot({
                   aria-label={t('menu.search')}
                   value={query}
                   onChange={(e) => {
-                    setQuery(e.target.value)
-                    setHighlightIdx(0)
+                    const nextQuery = e.target.value
+                    setQuery(nextQuery)
+                    const anyMatch = listedWorkspaces.some((row) =>
+                      matchesQuery(row.title, row.path, nextQuery),
+                    )
+                    setHighlightIdx(anyMatch ? 0 : -1)
                   }}
                 />
               </div>

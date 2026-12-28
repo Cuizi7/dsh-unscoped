@@ -98,7 +98,12 @@ function captureSessionBaseline(session: any): RestoreBaseline {
       : null
 
   const planProj = readProjection(session, 'plan')
-  const planActive = Boolean(planProj?.pending ?? planProj?.active ?? false)
+  const planActive =
+    typeof planProj?.pending === 'boolean'
+      ? planProj.pending
+        ? !Boolean(planProj.active)
+        : Boolean(planProj.active)
+      : Boolean(planProj?.active ?? false)
 
   const permProj = readProjection(session, 'permissions')
   const permissionPreset =
@@ -212,6 +217,7 @@ export class UnscopedDraftController {
     if (!this.isSessionBlank(sessionId)) {
       this.pendingInheritUnscoped = false
       if (this.snapshot.unscopedActive && !this.inFlightMaterialize) {
+        void this.restoreCarrierBaselineIfDirty()
         this.capturedBaseline = undefined
         this.updateSnapshot({
           unscopedActive: false,
@@ -229,7 +235,19 @@ export class UnscopedDraftController {
     }
 
     if (this.snapshot.unscopedActive) {
+      if (
+        this.snapshot.carrierSessionId &&
+        this.snapshot.carrierSessionId !== sessionId
+      ) {
+        void this.restoreCarrierBaselineIfDirty()
+        this.capturedBaseline = undefined
+      }
       this.bindCarrierSession(sessionId)
+      this.updateSnapshot({
+        unscopedActive: true,
+        materializing: this.inFlightMaterialize,
+        carrierSessionId: sessionId,
+      })
     }
   }
 
@@ -239,10 +257,6 @@ export class UnscopedDraftController {
     const targetCarrier = currentSessionId ?? this.activeSessionId
 
     if (wsSnapshot.items.length === 0 && !targetCarrier) {
-      const created = await this.postMaterialize({ mode: 'materialize' })
-      if (created && created.mode === 'materialize') {
-        this.deps.uiWorkspace.openSession(created.sessionId)
-      }
       return
     }
 
@@ -275,10 +289,13 @@ export class UnscopedDraftController {
     workspaceId: string,
     pickInHero: (workspaceId: string) => void,
   ): Promise<void> {
-    if (this.disposed) return
+    if (this.disposed || this.inFlightMaterialize) return
     this.pendingInheritUnscoped = false
     const wasUnscoped = this.snapshot.unscopedActive
-    const restorePromise = wasUnscoped ? this.restoreCarrierBaselineIfDirty() : Promise.resolve()
+    if (wasUnscoped) {
+      await this.restoreCarrierBaselineIfDirty()
+    }
+    if (this.disposed || this.inFlightMaterialize) return
 
     this.capturedBaseline = undefined
     this.updateSnapshot({
@@ -287,7 +304,6 @@ export class UnscopedDraftController {
       carrierSessionId: undefined,
     })
 
-    await restorePromise
     pickInHero(workspaceId)
   }
 
@@ -448,7 +464,7 @@ export class UnscopedDraftController {
       let retainedRef: { release(): void; binding: { session: any }; ready?: Promise<unknown> } | undefined
       try {
         const receiptIds = content
-          .filter((part) => part.type === 'file' && typeof part.receiptId === 'string')
+          .filter((part) => typeof part.receiptId === 'string' && part.receiptId.length > 0)
           .map((part) => part.receiptId as string)
         const agentPreset = readSessionAgentPreset(session)
         const baseline = this.capturedBaseline
@@ -459,7 +475,6 @@ export class UnscopedDraftController {
             sourceSessionId: sessionId,
             ...(agentPreset ? { agentPreset } : {}),
             ...(receiptIds.length > 0 ? { receiptIds } : {}),
-            ...(baseline ? { restoreBaseline: baseline } : {}),
           },
           signal,
         )
@@ -468,9 +483,7 @@ export class UnscopedDraftController {
         }
 
         const rewrittenContent = content.map((part) =>
-          part.type === 'file' &&
-          typeof part.receiptId === 'string' &&
-          mat.receiptMap[part.receiptId]
+          typeof part.receiptId === 'string' && mat.receiptMap[part.receiptId]
             ? { ...part, receiptId: mat.receiptMap[part.receiptId] }
             : part,
         )
@@ -490,7 +503,15 @@ export class UnscopedDraftController {
         const commitSwitchAndClearSource = () => {
           if (switched) return
           switched = true
+          if (baseline && !sameBaseline(captureSessionBaseline(session), baseline)) {
+            void this.postMaterialize({
+              mode: 'restore',
+              sourceSessionId: sessionId,
+              restoreBaseline: baseline,
+            }).catch(() => {})
+          }
           this.capturedBaseline = undefined
+          this.activeSessionId = mat.sessionId
           this.updateSnapshot({
             unscopedActive: false,
             materializing: false,

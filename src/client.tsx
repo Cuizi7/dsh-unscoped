@@ -35,6 +35,25 @@ export function apply(ctx: Record<string, any>): void {
   })
 
   ctx.effect(() => () => controller.dispose(), 'dsh-unscoped: draft controller')
+  ctx.effect(() => {
+    if (typeof document === 'undefined') return () => {}
+    const syncMainConversation = () => {
+      const el = document.querySelector<HTMLElement>(
+        '[data-conversation-content][data-conversation-variant="main"][data-conversation-session], [data-conversation-content][data-conversation-session]',
+      )
+      const sid = el?.getAttribute('data-conversation-session') ?? undefined
+      controller.syncActiveSession(sid || undefined)
+    }
+    syncMainConversation()
+    const observer = new MutationObserver(syncMainConversation)
+    observer.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['data-conversation-session'],
+    })
+    return () => observer.disconnect()
+  }, 'dsh-unscoped: active session observer')
   ctx.effect(
     () => ctx.locale.register(LOCALE_NS, { zh, en }),
     'dsh-unscoped: locale dictionaries',

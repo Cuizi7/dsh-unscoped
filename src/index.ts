@@ -11,8 +11,10 @@ class PayloadTooLargeError extends Error {}
 
 function isOwnerPeer(peer: unknown): boolean {
   if (typeof peer !== 'object' || peer === null) return false
-  const principal = (peer as { principal?: { kind?: unknown } }).principal
-  if (principal?.kind === 'owner') return true
+  if ('principal' in peer && (peer as { principal?: unknown }).principal !== undefined) {
+    const principal = (peer as { principal?: { kind?: unknown } }).principal
+    return principal?.kind === 'owner'
+  }
   return (peer as { role?: unknown }).role === 'owner'
 }
 
@@ -127,4 +129,3 @@ export function apply(ctx: Record<string, any>, config?: UnscopedHostConfig): vo
   )
 }
 
-export default { name, inject, apply }

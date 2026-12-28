@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import * as hostPlugin from '../lib/index.js'
 import { apply, inject, name } from '../lib/index.js'
 import { MATERIALIZE_PATH } from '../lib/shared.js'
 
@@ -493,6 +494,82 @@ test('materialize handles Cordis proxy missing-service trap, unconfigured defaul
       { id: target.id, line: '/plan' },
       { id: 'session-no-provider', line: '/plan off' },
     ])
+  } finally {
+    host.restoreEnv()
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('Final Review regressions: single Host export form, strict principal check, fail-closed blank check, pre-create receipt check, and resilient post-commit restore', async () => {
+  // #14: host-plugin.md forbids mixing named apply() with a default export
+  assert.equal('default' in hostPlugin, false)
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-unscoped-final-host-'))
+  const host = createFakeHost(tmp)
+  try {
+    apply(host.ctx, {})
+
+    // #13: explicit non-owner principal must NOT be bypassed by role: 'owner'
+    const spoofedRole = await host.invokeHttp({
+      peer: { principal: { kind: 'guest' }, role: 'owner' },
+    })
+    assert.equal(spoofedRole.status, 403)
+
+    // #4: invalid receipt rejects BEFORE allocating directory or calling sessionController.create
+    host.makeAgent('carrier-precheck')
+    const badReceipt = await host.invokeHttp({
+      peer: { principal: { kind: 'owner' } },
+      body: JSON.stringify({
+        sourceSessionId: 'carrier-precheck',
+        receiptIds: ['missing-rcpt'],
+      }),
+    })
+    assert.equal(badReceipt.status, 400)
+    assert.equal(host.createCalls.length, 0)
+    assert.equal(fs.existsSync(path.join(tmp, 'unscoped-sessions')), false)
+
+    // #4: baseline restore throwing after target creation must NOT delete committed target cwd or fail 500
+    const sourceThrowOnRestore = host.makeAgent('carrier-restore-throw', {
+      planActive: false,
+      permissionPreset: 'workspace-write',
+    })
+    let throwOnSourceSet = false
+    const origPermSet = host.ctx.permissionPresets.set
+    host.ctx.permissionPresets.set = (session, preset) => {
+      if (throwOnSourceSet && session.id === sourceThrowOnRestore.id) {
+        throw new Error('transient restore error')
+      }
+      return origPermSet(session, preset)
+    }
+    throwOnSourceSet = true
+    const okDespiteRestoreThrow = await host.invokeHttp({
+      peer: { principal: { kind: 'owner' } },
+      body: JSON.stringify({
+        sourceSessionId: 'carrier-restore-throw',
+        restoreBaseline: { permissionPreset: 'workspace-write' },
+      }),
+    })
+    throwOnSourceSet = false
+    assert.equal(okDespiteRestoreThrow.status, 200)
+    assert.equal(fs.existsSync(okDespiteRestoreThrow.json.cwd), true)
+
+    // #6: missing turnBoundaryOf fails closed (does not mutate potentially active source session)
+    const unknownBlankSource = host.makeAgent('carrier-no-boundary', {
+      planActive: true,
+      permissionPreset: 'danger-full-access',
+    })
+    delete host.ctx.agents.turnBoundaryOf
+    const noBoundaryRes = await host.invokeHttp({
+      peer: { principal: { kind: 'owner' } },
+      body: JSON.stringify({
+        mode: 'restore',
+        sourceSessionId: 'carrier-no-boundary',
+        restoreBaseline: { planActive: false, permissionPreset: 'workspace-write' },
+      }),
+    })
+    assert.equal(noBoundaryRes.status, 200)
+    assert.equal(unknownBlankSource.session.planActive, true)
+    assert.equal(unknownBlankSource.session.permissionPreset, 'danger-full-access')
   } finally {
     host.restoreEnv()
     fs.rmSync(tmp, { recursive: true, force: true })

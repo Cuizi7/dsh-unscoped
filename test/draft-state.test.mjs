@@ -258,13 +258,17 @@ test('activateUnscoped keeps non-turn slash commands in Hero draft, then materia
     { type: 'text', text: 'hello unscoped' },
   ])
 
-  // Baseline snapshot passed to materialize matches pre-plan values
-  assert.equal(env.fetchCalls.length, 1)
+  // Two-phase: materialize first, then restore carrier baseline after targetSession.prompt succeeds!
+  assert.equal(env.fetchCalls.length, 2)
   assert.deepEqual(env.fetchCalls[0].body, {
     mode: 'materialize',
     sourceSessionId: 'carrier-1',
     agentPreset: 'standard',
     receiptIds: ['old-rcpt-1'],
+  })
+  assert.deepEqual(env.fetchCalls[1].body, {
+    mode: 'restore',
+    sourceSessionId: 'carrier-1',
     restoreBaseline: {
       modelSelection: { provider: 'deepseek', model: 'deepseek-chat' },
       planActive: false,
@@ -388,4 +392,119 @@ test('Review Focus #1, #3, #5 & Ungrouped startSession inheritance', async () =>
   ctrl.dispose()
   assert.equal(env.uiWorkspace.startSession, origStart)
   assert.equal(carrier1.prompt, origPrompt)
+})
+
+test('Final Review regressions: blank-to-blank carrier switch (#1), sidebar non-blank baseline restore (#3), post-send Ungrouped inheritance (#5), image receipt rewrite (#7), zero-workspace no-empty-dir (#10), and two-phase restore on prompt failure (#11)', async () => {
+  const env = createFakeClientEnv()
+  const carrier1 = env.makeClientSession('carrier-1')
+  const carrier2 = env.makeClientSession('carrier-2')
+  const existingChat = env.makeClientSession('existing-ws-chat', { blank: false })
+  env.workspacesSnapshot.items[0].sessionIds.push('existing-ws-chat')
+
+  const ctrl = new UnscopedDraftController(env)
+
+  // #1: Switch from carrier-1 (dirty baseline) to carrier-2 while unscopedActive === true
+  ctrl.syncActiveSession('carrier-1')
+  await ctrl.activateUnscoped('carrier-1')
+  carrier1.setProjection('plan', { active: true, pending: false })
+  ctrl.syncActiveSession('carrier-2')
+
+  // Must update carrierSessionId to carrier-2 and restore carrier-1's dirty baseline!
+  assert.equal(ctrl.getSnapshot().unscopedActive, true)
+  assert.equal(ctrl.getSnapshot().carrierSessionId, 'carrier-2')
+  assert.equal(
+    env.fetchCalls.some((c) => c.body?.mode === 'restore' && c.body?.sourceSessionId === 'carrier-1'),
+    true,
+  )
+
+  // #3: Mutate carrier-2 baseline, then click an existing non-blank session in sidebar -> must restore carrier-2 baseline!
+  carrier2.setProjection('permissions', { currentValue: 'danger-full-access' })
+  ctrl.syncActiveSession(existingChat.sessionId)
+  assert.equal(ctrl.getSnapshot().unscopedActive, false)
+  assert.equal(
+    env.fetchCalls.some((c) => c.body?.mode === 'restore' && c.body?.sourceSessionId === 'carrier-2'),
+    true,
+  )
+
+  // #11: If targetSession.prompt() fails AFTER materialize returns 200, carrier baseline must NOT have been restored yet!
+  env.fetchCalls.length = 0
+  ctrl.syncActiveSession('carrier-1')
+  await ctrl.activateUnscoped('carrier-1')
+  env.setFetchHandler(async (_url, init) => {
+    const body = JSON.parse(init.body)
+    if (body.mode === 'restore') {
+      return { ok: true, status: 200, async json() { return { ok: true, mode: 'restore' } } }
+    }
+    env.makeClientSession('unscoped-fail-prompt', { blank: true, failPrompt: true })
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          ok: true,
+          mode: 'materialize',
+          sessionId: 'unscoped-fail-prompt',
+          cwd: '/tmp/u-fail',
+          receiptMap: {},
+        }
+      },
+    }
+  })
+  const failedTargetRes = await carrier1.prompt([{ type: 'text', text: 'will fail on target' }], 'queue')
+  assert.equal(failedTargetRes.ok, false)
+  assert.equal(ctrl.getSnapshot().unscopedActive, true)
+  assert.equal(env.fetchCalls.length, 1)
+  assert.equal(env.fetchCalls[0].body.restoreBaseline, undefined)
+
+  // #7 & #5: Image receiptId part rewritten + activeSessionId updated on send so immediate startSession() inherits unscoped!
+  env.fetchCalls.length = 0
+  env.setFetchHandler(async (_url, init) => {
+    const body = JSON.parse(init.body)
+    if (body.mode === 'restore') {
+      return { ok: true, status: 200, async json() { return { ok: true, mode: 'restore' } } }
+    }
+    const target = env.makeClientSession('unscoped-ok-3', { blank: true })
+    env.sessions.list.getSnapshot() // ensure registered
+    // keep sessionListById in sync when target prompt runs
+    const origTargetPrompt = target.prompt.bind(target)
+    target.prompt = async (...args) => {
+      const r = await origTargetPrompt(...args)
+      return r
+    }
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          ok: true,
+          mode: 'materialize',
+          sessionId: 'unscoped-ok-3',
+          cwd: '/tmp/u-ok-3',
+          receiptMap: { 'img-rcpt-1': 'img-rcpt-new-1' },
+        }
+      },
+    }
+  })
+  const okSend = await carrier1.prompt(
+    [{ type: 'image', receiptId: 'img-rcpt-1' }, { type: 'text', text: 'with image receipt' }],
+    'queue',
+  )
+  assert.equal(okSend.ok, true)
+  const target3 = env.sessions.binding('unscoped-ok-3').session
+  assert.deepEqual(target3.promptCalls[0].content[0], { type: 'image', receiptId: 'img-rcpt-new-1' })
+
+  // Immediately invoke global New Session WITHOUT manual syncActiveSession('unscoped-ok-3') (#5)
+  env.uiWorkspace.startSession(undefined)
+  ctrl.syncActiveSession(env.getActiveMainSessionId())
+  assert.equal(ctrl.getSnapshot().unscopedActive, true)
+
+  // #10: Zero-workspace fallback must NOT call materialize to create an empty dir + inert session
+  const emptyEnv = createFakeClientEnv()
+  emptyEnv.workspacesSnapshot.items.length = 0
+  const emptyCtrl = new UnscopedDraftController(emptyEnv)
+  await emptyCtrl.activateUnscoped(undefined)
+  assert.equal(emptyEnv.fetchCalls.length, 0)
+  emptyCtrl.dispose()
+
+  ctrl.dispose()
 })
