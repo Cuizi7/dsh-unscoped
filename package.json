@@ -3,9 +3,16 @@
   "version": "0.1.0",
   "description": "Codex-style workspace-less sessions for DeepSeek Harness, with isolated on-demand directories under DSH_HOME.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Cuizi7/dsh-unscoped.git"
+  },
+  "homepage": "https://github.com/Cuizi7/dsh-unscoped#readme",
+  "bugs": {
+    "url": "https://github.com/Cuizi7/dsh-unscoped/issues"
+  },
   "type": "module",
   "main": "./lib/index.js",
-  "types": "./lib/index.d.ts",
   "engines": {
     "dsh": "^0.4.0-0",
     "node": ">=22.0.0"
@@ -42,6 +49,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs",
+    "prepack": "npm run build",
     "test": "node --test test/*.test.mjs",
     "check:pack": "node scripts/check-pack.mjs",
     "check": "npm run typecheck && npm run build && npm test && npm run check:pack"
