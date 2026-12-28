@@ -1,0 +1,371 @@
+import { rm } from 'node:fs/promises'
+import { allocateUnscopedSessionDir } from './allocator.js'
+import type {
+  MaterializeRequest,
+  ModelSelectionSnapshot,
+  RestoreBaseline,
+} from './shared.js'
+
+export interface UnscopedHostConfig {
+  readonly rootDir?: string
+}
+
+const ALLOWED_TOP_KEYS = new Set([
+  'mode',
+  'sourceSessionId',
+  'restoreBaseline',
+  'agentPreset',
+  'receiptIds',
+])
+const ALLOWED_BASELINE_KEYS = new Set([
+  'modelSelection',
+  'planActive',
+  'permissionPreset',
+])
+const ALLOWED_MODEL_KEYS = new Set(['provider', 'model', 'reasoningEffort'])
+const MAX_RECEIPTS = 64
+
+class BadRequestError extends Error {
+  readonly code: string
+  constructor(code: string, message: string) {
+    super(message)
+    this.code = code
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+function assertAllowedKeys(
+  obj: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  label: string,
+): void {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) {
+      throw new BadRequestError('invalid-request', `Unexpected field "${key}" in ${label}`)
+    }
+  }
+}
+
+function parseModelSelection(raw: unknown): ModelSelectionSnapshot | null | undefined {
+  if (raw === undefined || raw === null) return raw
+  if (!isPlainObject(raw)) {
+    throw new BadRequestError('invalid-request', 'modelSelection must be an object or null')
+  }
+  assertAllowedKeys(raw, ALLOWED_MODEL_KEYS, 'modelSelection')
+  if (typeof raw.provider !== 'string' || raw.provider.trim().length === 0) {
+    throw new BadRequestError('invalid-request', 'modelSelection.provider must be a non-empty string')
+  }
+  if (typeof raw.model !== 'string' || raw.model.trim().length === 0) {
+    throw new BadRequestError('invalid-request', 'modelSelection.model must be a non-empty string')
+  }
+  if (raw.reasoningEffort !== undefined && typeof raw.reasoningEffort !== 'string') {
+    throw new BadRequestError('invalid-request', 'modelSelection.reasoningEffort must be a string')
+  }
+  return {
+    provider: raw.provider,
+    model: raw.model,
+    ...(raw.reasoningEffort !== undefined ? { reasoningEffort: raw.reasoningEffort } : {}),
+  }
+}
+
+function parseRestoreBaseline(raw: unknown): RestoreBaseline | undefined {
+  if (raw === undefined) return undefined
+  if (!isPlainObject(raw)) {
+    throw new BadRequestError('invalid-request', 'restoreBaseline must be an object')
+  }
+  assertAllowedKeys(raw, ALLOWED_BASELINE_KEYS, 'restoreBaseline')
+  if (raw.planActive !== undefined && typeof raw.planActive !== 'boolean') {
+    throw new BadRequestError('invalid-request', 'restoreBaseline.planActive must be a boolean')
+  }
+  if (
+    raw.permissionPreset !== undefined &&
+    raw.permissionPreset !== null &&
+    typeof raw.permissionPreset !== 'string'
+  ) {
+    throw new BadRequestError(
+      'invalid-request',
+      'restoreBaseline.permissionPreset must be a string or null',
+    )
+  }
+  const modelSelection = parseModelSelection(raw.modelSelection)
+  return {
+    ...(modelSelection !== undefined ? { modelSelection } : {}),
+    ...(raw.planActive !== undefined ? { planActive: raw.planActive } : {}),
+    ...(raw.permissionPreset !== undefined ? { permissionPreset: raw.permissionPreset } : {}),
+  }
+}
+
+function parseMaterializeRequest(raw: unknown): Required<Pick<MaterializeRequest, 'mode'>> & MaterializeRequest {
+  if (!isPlainObject(raw)) {
+    throw new BadRequestError('invalid-request', 'Request body must be a JSON object')
+  }
+  assertAllowedKeys(raw, ALLOWED_TOP_KEYS, 'request')
+
+  const mode = raw.mode ?? 'materialize'
+  if (mode !== 'materialize' && mode !== 'restore') {
+    throw new BadRequestError('invalid-request', 'mode must be "materialize" or "restore"')
+  }
+
+  let sourceSessionId: string | undefined
+  if (raw.sourceSessionId !== undefined) {
+    if (typeof raw.sourceSessionId !== 'string' || raw.sourceSessionId.trim().length === 0) {
+      throw new BadRequestError('invalid-request', 'sourceSessionId must be a non-empty string')
+    }
+    sourceSessionId = raw.sourceSessionId.trim()
+  }
+
+  let agentPreset: string | undefined
+  if (raw.agentPreset !== undefined) {
+    if (typeof raw.agentPreset !== 'string' || raw.agentPreset.trim().length === 0) {
+      throw new BadRequestError('invalid-request', 'agentPreset must be a non-empty string')
+    }
+    agentPreset = raw.agentPreset.trim()
+  }
+
+  let receiptIds: string[] | undefined
+  if (raw.receiptIds !== undefined) {
+    if (!Array.isArray(raw.receiptIds) || raw.receiptIds.length > MAX_RECEIPTS) {
+      throw new BadRequestError('invalid-request', `receiptIds must be an array of at most ${MAX_RECEIPTS} items`)
+    }
+    receiptIds = raw.receiptIds.map((item) => {
+      if (typeof item !== 'string' || item.trim().length === 0) {
+        throw new BadRequestError('invalid-request', 'Each receiptId must be a non-empty string')
+      }
+      return item.trim()
+    })
+  }
+
+  const restoreBaseline = parseRestoreBaseline(raw.restoreBaseline)
+  return {
+    mode,
+    ...(sourceSessionId !== undefined ? { sourceSessionId } : {}),
+    ...(agentPreset !== undefined ? { agentPreset } : {}),
+    ...(receiptIds !== undefined ? { receiptIds } : {}),
+    ...(restoreBaseline !== undefined ? { restoreBaseline } : {}),
+  }
+}
+
+function getService(ctx: Record<string, any>, key: string): any {
+  return (typeof ctx.get === 'function' ? ctx.get(key) : undefined) ?? ctx[key]
+}
+
+async function resolveLiveAgent(ctx: Record<string, any>, sessionId: string): Promise<any | undefined> {
+  const agents = getService(ctx, 'agents')
+  const live = agents?.get?.(sessionId)
+  if (live !== undefined) return live
+  const sessionController = getService(ctx, 'sessionController')
+  if (typeof sessionController?.resolveAgent === 'function') {
+    const resolved = await sessionController.resolveAgent(sessionId)
+    if (resolved && 'agent' in resolved && resolved.agent) return resolved.agent
+  }
+  return undefined
+}
+
+function isAgentSessionBlank(ctx: Record<string, any>, agent: any): boolean {
+  if (!agent?.session) return false
+  const agents = getService(ctx, 'agents')
+  if (typeof agents?.turnBoundaryOf === 'function') {
+    const boundary = agents.turnBoundaryOf(agent.session)
+    return boundary.openTurnStartSeq === null && boundary.lastTurn === 0
+  }
+  return true
+}
+
+function readAgentModelSelection(agent: any): ModelSelectionSnapshot | undefined {
+  const raw =
+    agent?.model?.current?.() ??
+    agent?.model?.currentSelection?.() ??
+    agent?.model?.selection
+  if (!raw || typeof raw.provider !== 'string' || typeof raw.model !== 'string') {
+    return undefined
+  }
+  return {
+    provider: raw.provider,
+    model: raw.model,
+    ...(typeof raw.reasoningEffort === 'string' ? { reasoningEffort: raw.reasoningEffort } : {}),
+  }
+}
+
+async function writeAgentModelSelection(
+  ctx: Record<string, any>,
+  agent: any,
+  selection: ModelSelectionSnapshot,
+): Promise<void> {
+  const current = readAgentModelSelection(agent)
+  if (
+    current &&
+    current.provider === selection.provider &&
+    current.model === selection.model &&
+    (current.reasoningEffort ?? undefined) === (selection.reasoningEffort ?? undefined)
+  ) {
+    return
+  }
+  if (typeof agent?.model?.select === 'function') {
+    agent.model.select(selection)
+    return
+  }
+  const sessionController = getService(ctx, 'sessionController')
+  if (typeof sessionController?.selectModel === 'function') {
+    await sessionController.selectModel({
+      sessionId: agent.id,
+      ...selection,
+    })
+  }
+}
+
+async function applyBaselineToBlankSource(
+  ctx: Record<string, any>,
+  sourceAgent: any,
+  baseline: RestoreBaseline | undefined,
+): Promise<void> {
+  if (!sourceAgent || !baseline || !isAgentSessionBlank(ctx, sourceAgent)) return
+
+  if (baseline.modelSelection) {
+    await writeAgentModelSelection(ctx, sourceAgent, baseline.modelSelection)
+  }
+  const planMode = getService(ctx, 'planMode')
+  if (typeof baseline.planActive === 'boolean' && typeof planMode?.set === 'function') {
+    planMode.set(sourceAgent, baseline.planActive)
+  }
+  const permissionPresets = getService(ctx, 'permissionPresets')
+  if (
+    typeof baseline.permissionPreset === 'string' &&
+    baseline.permissionPreset.length > 0 &&
+    baseline.permissionPreset !== 'custom' &&
+    typeof permissionPresets?.set === 'function'
+  ) {
+    permissionPresets.set(sourceAgent.session, baseline.permissionPreset)
+  }
+}
+
+export async function executeMaterializeOrRestore(
+  ctx: Record<string, any>,
+  config: UnscopedHostConfig | undefined,
+  rawRequest: unknown,
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  let req: Required<Pick<MaterializeRequest, 'mode'>> & MaterializeRequest
+  try {
+    req = parseMaterializeRequest(rawRequest)
+  } catch (err: unknown) {
+    if (err instanceof BadRequestError) {
+      return { status: 400, body: { ok: false, code: err.code, message: err.message } }
+    }
+    throw err
+  }
+
+  const sourceAgent = req.sourceSessionId
+    ? await resolveLiveAgent(ctx, req.sourceSessionId)
+    : undefined
+  const sourceIsBlank = sourceAgent !== undefined && isAgentSessionBlank(ctx, sourceAgent)
+
+  if (req.mode === 'restore') {
+    if (sourceIsBlank) {
+      await applyBaselineToBlankSource(ctx, sourceAgent, req.restoreBaseline)
+    }
+    return { status: 200, body: { ok: true, mode: 'restore' } }
+  }
+
+  const uniqueReceiptIds = req.receiptIds ? [...new Set(req.receiptIds)] : []
+  const fileUploads = getService(ctx, 'fileUploads')
+  const resolvedAttachments = new Map<string, unknown>()
+
+  const cwd = await allocateUnscopedSessionDir({ rootDir: config?.rootDir })
+  let committed = false
+  try {
+    if (uniqueReceiptIds.length > 0) {
+      if (!sourceAgent || !sourceIsBlank || typeof fileUploads?.resolve !== 'function') {
+        throw new BadRequestError(
+          'invalid-receipt',
+          'Staged attachments require a live blank source session',
+        )
+      }
+      for (const receiptId of uniqueReceiptIds) {
+        const staged = fileUploads.resolve(sourceAgent, receiptId)
+        if (staged === undefined) {
+          throw new BadRequestError(
+            'invalid-receipt',
+            `Receipt "${receiptId}" is not staged on the source session`,
+          )
+        }
+        resolvedAttachments.set(receiptId, staged)
+      }
+    }
+
+    const sessionController = getService(ctx, 'sessionController')
+    if (typeof sessionController?.create !== 'function') {
+      throw new Error('sessionController.create is unavailable')
+    }
+
+    const created = await sessionController.create({
+      cwd,
+      ...(req.agentPreset !== undefined ? { agentPreset: req.agentPreset } : {}),
+    })
+    const targetSessionId: string = created.sessionId
+    const targetAgent = await resolveLiveAgent(ctx, targetSessionId)
+
+    const receiptMap: Record<string, string> = {}
+    if (uniqueReceiptIds.length > 0) {
+      if (!targetAgent || typeof fileUploads?.stage !== 'function') {
+        throw new Error('fileUploads.stage is unavailable for target session')
+      }
+      for (const [oldId, staged] of resolvedAttachments.entries()) {
+        receiptMap[oldId] = fileUploads.stage(targetAgent, staged)
+      }
+    }
+
+    if (sourceIsBlank && targetAgent) {
+      const sourceModel = readAgentModelSelection(sourceAgent)
+      if (sourceModel) {
+        await writeAgentModelSelection(ctx, targetAgent, sourceModel)
+      }
+
+      const planMode = getService(ctx, 'planMode')
+      if (typeof planMode?.get === 'function' && typeof planMode?.set === 'function') {
+        const planState = planMode.get(sourceAgent)
+        const planWanted = Boolean(planState?.pending ?? planState?.active)
+        if (planWanted) {
+          planMode.set(targetAgent, true)
+        }
+      }
+
+      const permissionPresets = getService(ctx, 'permissionPresets')
+      if (
+        typeof permissionPresets?.current === 'function' &&
+        typeof permissionPresets?.set === 'function'
+      ) {
+        const preset = permissionPresets.current(sourceAgent.session)
+        if (typeof preset === 'string' && preset.length > 0 && preset !== 'custom') {
+          permissionPresets.set(targetAgent.session, preset)
+        }
+      }
+
+      await applyBaselineToBlankSource(ctx, sourceAgent, req.restoreBaseline)
+    }
+
+    committed = true
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        mode: 'materialize',
+        sessionId: targetSessionId,
+        cwd,
+        receiptMap,
+      },
+    }
+  } catch (err: unknown) {
+    if (!committed) {
+      await rm(cwd, { recursive: true, force: true }).catch(() => {})
+    }
+    if (err instanceof BadRequestError) {
+      return { status: 400, body: { ok: false, code: err.code, message: err.message } }
+    }
+    const message = err instanceof Error ? err.message : String(err)
+    return { status: 500, body: { ok: false, code: 'materialize-failed', message } }
+  }
+}

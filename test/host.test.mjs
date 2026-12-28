@@ -1,0 +1,412 @@
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { apply, inject, name } from '../lib/index.js'
+import { MATERIALIZE_PATH } from '../lib/shared.js'
+
+function createFakeHost(dshHome) {
+  const previousDshHome = process.env.DSH_HOME
+  process.env.DSH_HOME = dshHome
+
+  const routes = new Map()
+  const effects = []
+  const agentsById = new Map()
+  const createCalls = []
+  const selectModelCalls = []
+
+  function makeAgent(id, opts = {}) {
+    const session = {
+      id,
+      header: { id, cwd: opts.cwd ?? '/workspace/proj', origin: 'user' },
+      planActive: Boolean(opts.planActive),
+      permissionPreset: opts.permissionPreset ?? 'workspace-write',
+    }
+    const agent = {
+      id,
+      session,
+      turnBoundary: opts.turnBoundary ?? { openTurnStartSeq: null, lastTurn: 0 },
+      currentModel: opts.model ?? {
+        provider: 'deepseek',
+        model: 'deepseek-chat',
+      },
+      model: {
+        current() {
+          return agent.currentModel
+        },
+        select(sel) {
+          agent.currentModel = { ...sel }
+        },
+      },
+    }
+    agentsById.set(id, agent)
+    return agent
+  }
+
+  const stagedBySession = new Map()
+  let receiptSeq = 0
+  const fileUploads = {
+    seed(agent, receiptId, stagedAttachment) {
+      let map = stagedBySession.get(agent.session)
+      if (!map) {
+        map = new Map()
+        stagedBySession.set(agent.session, map)
+      }
+      map.set(receiptId, stagedAttachment)
+    },
+    resolve(agent, receiptId) {
+      return stagedBySession.get(agent.session)?.get(receiptId)
+    },
+    stage(agent, stagedAttachment) {
+      let map = stagedBySession.get(agent.session)
+      if (!map) {
+        map = new Map()
+        stagedBySession.set(agent.session, map)
+      }
+      const id = `restaged-${++receiptSeq}`
+      map.set(id, stagedAttachment)
+      return id
+    },
+  }
+
+  const planMode = {
+    get(agent) {
+      return { active: agent.session.planActive }
+    },
+    set(agent, active) {
+      agent.session.planActive = Boolean(active)
+      return 'committed'
+    },
+  }
+
+  const permissionPresets = {
+    defaultPreset: 'workspace-write',
+    current(session) {
+      return session.permissionPreset
+    },
+    set(session, presetName) {
+      session.permissionPreset = presetName
+    },
+  }
+
+  let mintedSeq = 0
+  const sessionController = {
+    async create(req) {
+      createCalls.push(req)
+      const sessionId = `session-unscoped-${++mintedSeq}`
+      makeAgent(sessionId, { cwd: req.cwd })
+      return { sessionId, ...(req.agentPreset ? { agentPreset: req.agentPreset } : {}) }
+    },
+    async resolveAgent(sessionId) {
+      const agent = agentsById.get(sessionId)
+      return agent ? { agent } : { error: new Error(`not found: ${sessionId}`) }
+    },
+    async selectModel(req) {
+      selectModelCalls.push(req)
+      const agent = agentsById.get(req.sessionId)
+      if (!agent) throw new Error(`missing agent ${req.sessionId}`)
+      const selected = {
+        provider: req.provider,
+        model: req.model,
+        ...(req.reasoningEffort ? { reasoningEffort: req.reasoningEffort } : {}),
+      }
+      agent.currentModel = selected
+      return { selected }
+    },
+  }
+
+  const agents = {
+    get(id) {
+      return agentsById.get(id)
+    },
+    turnBoundaryOf(session) {
+      const agent = agentsById.get(session.id)
+      return agent?.turnBoundary ?? { openTurnStartSeq: null, lastTurn: 0 }
+    },
+  }
+
+  const services = {
+    webServer: {
+      register(route) {
+        routes.set(route.path, route)
+        return () => routes.delete(route.path)
+      },
+    },
+    sessionController,
+    agents,
+    fileUploads,
+    planMode,
+    permissionPresets,
+  }
+
+  const ctx = {
+    ...services,
+    get(key) {
+      return services[key]
+    },
+    effect(fn) {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') effects.push(cleanup)
+      return () => {}
+    },
+  }
+
+  async function invokeHttp({ method = 'POST', body = '{}', peer } = {}) {
+    const route = routes.get(MATERIALIZE_PATH)
+    assert.ok(route, `route ${MATERIALIZE_PATH} not registered`)
+    assert.equal(route.kind, 'exact')
+    assert.equal(route.auth ?? 'required', 'required')
+
+    const req = new EventEmitter()
+    req.method = method
+    req.headers = { 'content-type': 'application/json' }
+    req.destroy = () => {}
+
+    let statusCode = 200
+    const resHeaders = {}
+    let resBody = ''
+    const res = {
+      headersSent: false,
+      writeHead(code, headers = {}) {
+        statusCode = code
+        for (const [k, v] of Object.entries(headers)) {
+          resHeaders[k.toLowerCase()] = v
+        }
+        this.headersSent = true
+      },
+      end(chunk = '') {
+        resBody += String(chunk)
+      },
+    }
+
+    const p = Promise.resolve(route.handler(req, res, peer))
+    queueMicrotask(() => {
+      if (body !== null) {
+        req.emit('data', Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8'))
+      }
+      req.emit('end')
+    })
+    await p
+
+    return {
+      status: statusCode,
+      headers: resHeaders,
+      json: resBody ? JSON.parse(resBody) : null,
+    }
+  }
+
+  function restoreEnv() {
+    if (previousDshHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousDshHome
+    for (const cleanup of effects.splice(0)) cleanup()
+  }
+
+  return {
+    ctx,
+    makeAgent,
+    agentsById,
+    createCalls,
+    selectModelCalls,
+    fileUploads,
+    invokeHttp,
+    restoreEnv,
+  }
+}
+
+test('Host plugin metadata and owner-only HTTP admission gates', async () => {
+  assert.equal(name, 'dsh-unscoped')
+  assert.deepEqual(inject, ['webServer', 'sessionController'])
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-unscoped-host-'))
+  const host = createFakeHost(tmp)
+  try {
+    apply(host.ctx, {})
+
+    const missingPeer = await host.invokeHttp({ peer: undefined })
+    assert.equal(missingPeer.status, 403)
+    assert.equal(missingPeer.headers['cache-control'], 'no-store')
+
+    const nonOwner = await host.invokeHttp({ peer: { principal: { kind: 'guest' } } })
+    assert.equal(nonOwner.status, 403)
+
+    const wrongMethod = await host.invokeHttp({
+      method: 'GET',
+      body: null,
+      peer: { principal: { kind: 'owner' } },
+    })
+    assert.equal(wrongMethod.status, 405)
+    assert.equal(wrongMethod.headers.allow, 'POST')
+
+    const tooLarge = await host.invokeHttp({
+      body: 'x'.repeat(70_000),
+      peer: { principal: { kind: 'owner' } },
+    })
+    assert.equal(tooLarge.status, 413)
+
+    const badJson = await host.invokeHttp({
+      body: '{bad',
+      peer: { principal: { kind: 'owner' } },
+    })
+    assert.equal(badJson.status, 400)
+
+    const forbiddenPathField = await host.invokeHttp({
+      body: JSON.stringify({ cwd: '/etc' }),
+      peer: { principal: { kind: 'owner' } },
+    })
+    assert.equal(forbiddenPathField.status, 400)
+    assert.equal(fs.existsSync(path.join(tmp, 'unscoped-sessions')), false)
+  } finally {
+    host.restoreEnv()
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('materialize creates 0700 directory and workspace-less session, transfers config & receipts, and restores source baseline', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-unscoped-mat-'))
+  const host = createFakeHost(tmp)
+  try {
+    apply(host.ctx, {})
+    const source = host.makeAgent('session-carrier-1', {
+      planActive: true,
+      permissionPreset: 'danger-full-access',
+      model: { provider: 'deepseek', model: 'deepseek-reasoner', reasoningEffort: 'high' },
+    })
+    host.fileUploads.seed(source, 'rcpt-old-1', {
+      type: 'file',
+      attachment: { id: 'att-1', name: 'log.txt' },
+    })
+
+    const res = await host.invokeHttp({
+      peer: { principal: { kind: 'owner' } },
+      body: JSON.stringify({
+        sourceSessionId: 'session-carrier-1',
+        agentPreset: 'standard',
+        receiptIds: ['rcpt-old-1'],
+        restoreBaseline: {
+          modelSelection: { provider: 'deepseek', model: 'deepseek-chat' },
+          planActive: false,
+          permissionPreset: 'workspace-write',
+        },
+      }),
+    })
+
+    assert.equal(res.status, 200)
+    assert.equal(res.json.ok, true)
+    assert.equal(res.json.mode, 'materialize')
+    assert.equal(host.createCalls.length, 1)
+    assert.equal('workspaceId' in host.createCalls[0], false)
+    assert.equal(host.createCalls[0].agentPreset, 'standard')
+    assert.equal(fs.statSync(res.json.cwd).mode & 0o777, 0o700)
+
+    const target = host.agentsById.get(res.json.sessionId)
+    assert.ok(target)
+    assert.deepEqual(target.currentModel, {
+      provider: 'deepseek',
+      model: 'deepseek-reasoner',
+      reasoningEffort: 'high',
+    })
+    assert.equal(target.session.planActive, true)
+    assert.equal(target.session.permissionPreset, 'danger-full-access')
+
+    const newReceiptId = res.json.receiptMap['rcpt-old-1']
+    assert.ok(newReceiptId)
+    assert.deepEqual(host.fileUploads.resolve(target, newReceiptId), {
+      type: 'file',
+      attachment: { id: 'att-1', name: 'log.txt' },
+    })
+
+    // Borrowed carrier blank session restored to baseline
+    assert.deepEqual(source.currentModel, {
+      provider: 'deepseek',
+      model: 'deepseek-chat',
+    })
+    assert.equal(source.session.planActive, false)
+    assert.equal(source.session.permissionPreset, 'workspace-write')
+  } finally {
+    host.restoreEnv()
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('mode: restore restores blank source session baseline without creating directories, and skips non-blank source sessions', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-unscoped-restore-'))
+  const host = createFakeHost(tmp)
+  try {
+    apply(host.ctx, {})
+    const blankSource = host.makeAgent('session-blank', {
+      planActive: true,
+      permissionPreset: 'danger-full-access',
+      model: { provider: 'deepseek', model: 'deepseek-reasoner' },
+    })
+
+    const restoreRes = await host.invokeHttp({
+      peer: { principal: { kind: 'owner' } },
+      body: JSON.stringify({
+        mode: 'restore',
+        sourceSessionId: 'session-blank',
+        restoreBaseline: {
+          modelSelection: { provider: 'deepseek', model: 'deepseek-chat' },
+          planActive: false,
+          permissionPreset: 'workspace-write',
+        },
+      }),
+    })
+    assert.equal(restoreRes.status, 200)
+    assert.equal(restoreRes.json.mode, 'restore')
+    assert.equal(host.createCalls.length, 0)
+    assert.equal(fs.existsSync(path.join(tmp, 'unscoped-sessions')), false)
+    assert.equal(blankSource.session.planActive, false)
+    assert.equal(blankSource.session.permissionPreset, 'workspace-write')
+    assert.deepEqual(blankSource.currentModel, { provider: 'deepseek', model: 'deepseek-chat' })
+
+    // Non-blank session must NEVER be mutated by restoreBaseline
+    const activeSource = host.makeAgent('session-active', {
+      planActive: true,
+      permissionPreset: 'danger-full-access',
+      turnBoundary: { openTurnStartSeq: null, lastTurn: 1 },
+    })
+    const matActive = await host.invokeHttp({
+      peer: { principal: { kind: 'owner' } },
+      body: JSON.stringify({
+        sourceSessionId: 'session-active',
+        restoreBaseline: {
+          planActive: false,
+          permissionPreset: 'workspace-write',
+        },
+      }),
+    })
+    assert.equal(matActive.status, 200)
+    assert.equal(activeSource.session.planActive, true)
+    assert.equal(activeSource.session.permissionPreset, 'danger-full-access')
+  } finally {
+    host.restoreEnv()
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('failed receipt restaging removes newly allocated empty directory so zero orphan folders remain', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-unscoped-rollback-'))
+  const host = createFakeHost(tmp)
+  try {
+    apply(host.ctx, {})
+    host.makeAgent('session-carrier-2')
+
+    const res = await host.invokeHttp({
+      peer: { principal: { kind: 'owner' } },
+      body: JSON.stringify({
+        sourceSessionId: 'session-carrier-2',
+        receiptIds: ['unknown-foreign-receipt'],
+      }),
+    })
+    assert.equal(res.status, 400)
+    assert.equal(res.json.ok, false)
+    const unscopedRoot = path.join(tmp, 'unscoped-sessions')
+    const remaining = fs.existsSync(unscopedRoot) ? fs.readdirSync(unscopedRoot) : []
+    assert.deepEqual(remaining, [])
+  } finally {
+    host.restoreEnv()
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
