@@ -86,6 +86,20 @@ test('missing root is never created and metaOnly bypasses session enumeration', 
   })
 })
 
+test('metaOnly canonicalizes a missing root through a symlinked DSH_HOME', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-cleanup-canonical-'))
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
+  const realHome = path.join(tmp, 'real-home')
+  const linkHome = path.join(tmp, 'linked-home')
+  fs.mkdirSync(realHome, { recursive: true })
+  fs.symlinkSync(realHome, linkHome, 'dir')
+  const services = { sessionPersistence: { async list() { return [] } } }
+  const ctx = { get: (key) => services[key] }
+  const result = await executeStatusQuery(ctx, undefined, { env: { DSH_HOME: linkHome }, metaOnly: true })
+  assert.equal(result.body.rawRootDir, path.join(linkHome, 'unscoped-sessions'))
+  assert.equal(result.body.rootDir, path.join(await fs.promises.realpath(realHome), 'unscoped-sessions'))
+})
+
 test('status separates active, mixed archived, proven blank and orphan with non-following sizes', async t => {
   const f = fixture(t)
   const shared = f.dir('archived')

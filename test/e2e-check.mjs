@@ -35,6 +35,13 @@ async function runWithDialogsCleared(page, action) {
   }
 }
 
+async function saveScreenshot(page, name) {
+  const shotDir = process.env.DSH_E2E_SCREENSHOT_DIR
+  if (!shotDir) return
+  fs.mkdirSync(shotDir, { recursive: true })
+  await page.screenshot({ path: path.join(shotDir, name), fullPage: true })
+}
+
 export default async function check({ page, context, baseUrl, dshHome }) {
   const pickerKind = await page.evaluate(() => window.__DSH_DIRECTORY_PICKER_BACKEND__?.kind)
   if (pickerKind !== 'browse' && context) {
@@ -188,7 +195,9 @@ export default async function check({ page, context, baseUrl, dshHome }) {
     })
     assert.notEqual(metrics.bg, 'rgba(0, 0, 0, 0)', `Menu background must be opaque in ${theme} theme`)
     assert.equal(metrics.rightOverflow, false, `Menu must not overflow viewport in ${theme} theme`)
+    await saveScreenshot(page, `hero-menu-${theme}.png`)
   }
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'light' })
 
   // The add-workspace action must open directory.browser directly in one click.
   const addWorkspace = page.getByTestId('dsh-unscoped-add-workspace')
@@ -343,6 +352,11 @@ export default async function check({ page, context, baseUrl, dshHome }) {
   await sessionMenu.getByText(/删除会话|Delete session/).click()
   const deleteDialog = page.getByTestId('dsh-unscoped-delete-modal')
   await deleteDialog.waitFor({ state: 'visible', timeout: 5_000 })
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate((value) => { document.documentElement.dataset.theme = value }, theme)
+    await saveScreenshot(page, `delete-modal-${theme}.png`)
+  }
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'light' })
   await deleteDialog.locator('[data-modal-autofocus]').click()
   await session1Row.waitFor({ state: 'detached', timeout: 10_000 })
   assert.equal(fs.existsSync(createdCwd), false)
@@ -364,8 +378,21 @@ export default async function check({ page, context, baseUrl, dshHome }) {
   const dir2Name = (fs.readdirSync(unscopedRoot).find((name) => !dirsBeforeSecond.has(name)))
   assert.ok(dir2Name)
   const dir2Path = path.join(unscopedRoot, dir2Name)
+
+  // Verify New Session inheritance while session #2 is still the active Ungrouped main view.
+  const newSessionBtn = page.locator('button').filter({ hasText: /^(新会话|New session)$/i }).first()
+  if (await newSessionBtn.isVisible().catch(() => false)) {
+    await newSessionBtn.click()
+    await page.waitForFunction(() => {
+      const btn = document.querySelector('[data-conversation-content] button[aria-haspopup="menu"]')
+      return btn?.getAttribute('data-dsh-unscoped-active') === 'true'
+    }, null, { timeout: 6_000 })
+  }
+
   const ungroupedHeaderRow = page.locator('[data-sidebar-list-area] [data-row-key="workspace:"]').first()
   await ungroupedHeaderRow.waitFor({ state: 'visible', timeout: 8_000 })
+  await ungroupedHeaderRow.hover()
+  await ungroupedHeaderRow.locator('button[data-context-menu-trigger]').waitFor({ state: 'visible', timeout: 5_000 })
   await ungroupedHeaderRow.click({ button: 'right' })
   await page.getByRole('menu').last().getByText(/管理临时目录与清理|Manage temporary folders & cleanup/).click()
   const settingsPanel = page.getByTestId('dsh-unscoped-settings-panel')
@@ -379,9 +406,16 @@ export default async function check({ page, context, baseUrl, dshHome }) {
   await session2Row.click({ button: 'right' })
   const archiveMenu = page.getByRole('menu').last()
   await archiveMenu.getByText(/归档会话|Archive session/).click()
-  const stopArchive = page.getByRole('dialog').getByRole('button', { name: /停止并归档|Stop and archive/ })
-  if (await stopArchive.isVisible().catch(() => false)) await stopArchive.click()
-  await page.getByText(/临时目录仍保留在磁盘|temporary folder remains on disk/).waitFor({ state: 'visible', timeout: 8_000 })
+  const residualToast = page.getByText(/临时目录仍保留在磁盘|temporary folder remains on disk/).first()
+  const stopArchiveBtn = page.getByRole('dialog').getByRole('button', { name: /停止并归档|Stop and archive/ }).first()
+  const outcome = await Promise.race([
+    residualToast.waitFor({ state: 'visible', timeout: 8_000 }).then(() => 'toasted'),
+    stopArchiveBtn.waitFor({ state: 'visible', timeout: 8_000 }).then(() => 'confirm'),
+  ])
+  if (outcome === 'confirm') {
+    await stopArchiveBtn.click()
+    await residualToast.waitFor({ state: 'visible', timeout: 8_000 })
+  }
   assert.equal(fs.existsSync(dir2Path), true)
   await settingsPanel.getByRole('button', { name: /刷新|Refresh/ }).click()
   await page.getByTestId('dsh-unscoped-residual-row').nth(1).waitFor({ state: 'visible', timeout: 8_000 })
@@ -389,7 +423,13 @@ export default async function check({ page, context, baseUrl, dshHome }) {
   for (const theme of ['light', 'dark']) {
     await page.evaluate((value) => { document.documentElement.dataset.theme = value }, theme)
     assert.equal(await settingsPanel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), true)
+    await saveScreenshot(page, `settings-cleanup-${theme}.png`)
   }
+  await page.setViewportSize({ width: 390, height: 844 })
+  assert.equal(await settingsPanel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), true)
+  await saveScreenshot(page, 'settings-cleanup-mobile-390.png')
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'light' })
   await page.getByTestId('dsh-unscoped-cleanup-all').click()
   await page.getByTestId('dsh-unscoped-cleanup-confirm').waitFor({ state: 'visible', timeout: 5_000 })
   await page.getByTestId('dsh-unscoped-cleanup-confirm-btn').click()
@@ -402,24 +442,7 @@ export default async function check({ page, context, baseUrl, dshHome }) {
   assert.equal(finalStatus.items.length, 0)
   assert.equal(finalStatus.summary.archivedDirCount, 0)
 
-  // 12. Verify global New Session shortcut (Mod+N / New session button) from active Ungrouped session inherits "不使用工作区"!
-  const newSessionBtn = page
-    .locator('button')
-    .filter({ hasText: /^(新会话|New session)$/i })
-    .first()
-  if (await newSessionBtn.isVisible().catch(() => false)) {
-    await newSessionBtn.click()
-    await page.waitForFunction(
-      () => {
-        const btn = document.querySelector('[data-conversation-content] button[aria-haspopup="menu"]')
-        return btn?.getAttribute('data-dsh-unscoped-active') === 'true'
-      },
-      null,
-      { timeout: 6_000 },
-    )
-  }
-
-  // 10. Verify Plugins panel shows "无工作区会话" / "Unscoped sessions" with a decoded SVG icon
+  // 12. Verify Plugins panel shows "无工作区会话" / "Unscoped sessions" with a decoded SVG icon
   const pluginsNav = page.getByRole('button', { name: /^(插件|Plugins)$/ }).first()
   await pluginsNav.waitFor({ state: 'visible', timeout: 8_000 })
   await pluginsNav.click()

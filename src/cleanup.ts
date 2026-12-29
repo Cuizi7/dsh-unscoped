@@ -56,9 +56,27 @@ function messageOf(error: unknown): string {
 async function resolveRoot(config: UnscopedHostConfig | undefined, options: Options): Promise<Root> {
   const rawRootDir = resolveUnscopedRootDir(config?.rootDir, options.env)
   const st = await statIfPresent(rawRootDir)
-  if (!st) return { exists: false, rootDir: rawRootDir, rawRootDir }
+  if (!st) return { exists: false, rootDir: await canonicalizeNonExistentPath(rawRootDir), rawRootDir }
   if (!st.isDirectory() || st.isSymbolicLink()) throw new Error('Unscoped root must be a non-symlink directory')
   return { exists: true, rootDir: await realpath(rawRootDir), rawRootDir }
+}
+
+async function canonicalizeNonExistentPath(targetPath: string): Promise<string> {
+  const missing: string[] = []
+  let current = targetPath
+  while (true) {
+    try {
+      const ancestor = await realpath(current)
+      return path.join(ancestor, ...missing.reverse())
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error
+      const parent = path.dirname(current)
+      if (parent === current) throw error
+      missing.push(path.basename(current))
+      current = parent
+    }
+  }
 }
 
 function liveSession(ctx: Context, id: string) {

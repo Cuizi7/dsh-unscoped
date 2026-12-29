@@ -16,7 +16,7 @@ export function DeleteSessionRowButton({ ctx, sessionId, statusStore, t }: any) 
     () => statusStore.getSnapshot(),
   )
   useSyncExternalStore(
-    ctx.sessions.list.subscribe,
+    (listener) => ctx.sessions.list.subscribe?.(listener) ?? (() => {}),
     () => ctx.sessions.list.getSnapshot(),
     () => ctx.sessions.list.getSnapshot(),
   )
@@ -48,6 +48,11 @@ export function SessionDeleteConfirmDialog({ ctx, statusStore, t }: any) {
   const sessionId = snapshot.deleteRequest?.sessionId
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  useSyncExternalStore(
+    (listener) => ctx.sessions.list.subscribe?.(listener) ?? (() => {}),
+    () => ctx.sessions.list.getSnapshot(),
+    () => ctx.sessions.list.getSnapshot(),
+  )
   useEffect(() => {
     setError(null)
     setDeleting(false)
