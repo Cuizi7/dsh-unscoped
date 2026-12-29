@@ -427,6 +427,13 @@ export default async function check({ page, context, baseUrl, dshHome }) {
     await residualToast.waitFor({ state: 'visible', timeout: 8_000 })
   }
   assert.equal(fs.existsSync(dir2Path), true)
+  if (!(await settingsPanel.isVisible().catch(() => false))) {
+    await page.getByRole('button', { name: /^(插件|Plugins)$/ }).first().click()
+    if (!(await settingsPanel.isVisible({ timeout: 2_000 }).catch(() => false))) {
+      await page.getByText(/^(无工作区会话|Unscoped sessions)$/).first().click()
+    }
+    await settingsPanel.waitFor({ state: 'visible', timeout: 8_000 })
+  }
   await settingsPanel.getByRole('button', { name: /刷新|Refresh/ }).click()
   await page.getByTestId('dsh-unscoped-residual-row').nth(1).waitFor({ state: 'visible', timeout: 8_000 })
   assert.equal(await page.getByTestId('dsh-unscoped-residual-row').count(), 2)
