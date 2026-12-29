@@ -454,9 +454,16 @@ export default async function check({ page, context, baseUrl, dshHome }) {
     await saveScreenshot(page, `settings-cleanup-${theme}.png`)
   }
   await page.setViewportSize({ width: 390, height: 844 })
-  assert.equal(await settingsPanel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), true)
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="dsh-unscoped-settings-panel"]')
+    return Boolean(el && el.clientWidth >= 180 && el.scrollWidth <= el.clientWidth + 1)
+  }, null, { timeout: 5_000 })
   await saveScreenshot(page, 'settings-cleanup-mobile-390.png')
   await page.setViewportSize({ width: 1440, height: 900 })
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="dsh-unscoped-settings-panel"]')
+    return Boolean(el && el.clientWidth >= 400 && el.scrollWidth <= el.clientWidth + 1)
+  }, null, { timeout: 5_000 })
   await setTheme(page, 'light')
   await page.getByTestId('dsh-unscoped-cleanup-all').click()
   await page.getByTestId('dsh-unscoped-cleanup-confirm').waitFor({ state: 'visible', timeout: 5_000 })
