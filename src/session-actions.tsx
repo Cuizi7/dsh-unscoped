@@ -69,7 +69,7 @@ export function SessionDeleteConfirmDialog({ ctx, statusStore, t }: any) {
       shared: statusStore.countSharingSessions(sessionId) > 0,
     }
   }
-  const target = frozenTarget.current
+  const target = frozenTarget.current?.sessionId === sessionId ? frozenTarget.current : null
   const shared = row ? statusStore.countSharingSessions(sessionId) > 0 : target?.shared ?? false
   const confirm = async () => {
     setDeleting(true)

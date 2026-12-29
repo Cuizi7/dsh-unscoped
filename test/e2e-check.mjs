@@ -342,6 +342,7 @@ export default async function check({ page, context, baseUrl, dshHome }) {
   // Verify native "未分组" / "Ungrouped" section appears in the left sidebar!
   const ungroupedRow = page.getByText(/^(未分组|Ungrouped)$/).first()
   await ungroupedRow.waitFor({ state: 'visible', timeout: 8_000 })
+  await dismissOpenDialogs(page)
 
   // 9. Delete the active unscoped session through both sidebar surfaces.
   const session1Row = page.locator(`[data-row-key="session:${newUnscopedSessionId}"]`).first()
@@ -356,7 +357,7 @@ export default async function check({ page, context, baseUrl, dshHome }) {
   await sessionMenu.getByText(/删除会话|Delete session/).click()
   const deleteDialog = page.getByTestId('dsh-unscoped-delete-modal')
   await deleteDialog.waitFor({ state: 'visible', timeout: 5_000 })
-  await page.locator('[role="menu"]').waitFor({ state: 'detached', timeout: 3_000 }).catch(() => {})
+  await page.waitForFunction(() => document.querySelectorAll('[role="menu"]').length === 0, null, { timeout: 3_000 })
   for (const theme of ['light', 'dark']) {
     await setTheme(page, theme)
     await saveScreenshot(page, `delete-modal-${theme}.png`)
@@ -367,10 +368,11 @@ export default async function check({ page, context, baseUrl, dshHome }) {
   await session1Row.waitFor({ state: 'detached', timeout: 10_000 })
   assert.equal(fs.existsSync(createdCwd), false)
   await heroChip.waitFor({ state: 'visible', timeout: 8_000 })
+  await dismissOpenDialogs(page)
 
   // 10. Materialize a second session, expose cleanup from Ungrouped, and open Settings.
   const editorAfterDelete = page.locator('[data-conversation-region="composer"] [contenteditable="true"]').first()
-  await heroChip.click()
+  await runWithDialogsCleared(page, () => heroChip.click())
   await page.getByTestId('dsh-unscoped-menu-item').click()
   await editorAfterDelete.click()
   const dirsBeforeSecond = new Set(fs.existsSync(unscopedRoot) ? fs.readdirSync(unscopedRoot) : [])
