@@ -146,6 +146,10 @@ export default async function check({ page, context, baseUrl, dshHome }) {
   await detachBtn.waitFor({ state: 'visible', timeout: 2_000 })
 
   // 3. Click ⊗ -> enters unscoped draft mode WITHOUT opening dropdown, WITHOUT locking composer, and WITHOUT creating empty dirs on disk
+  const carrierId = await page.locator('[data-conversation-session]').first().getAttribute('data-conversation-session')
+  assert.ok(carrierId, 'Expected a workspace-backed Hero carrier')
+  const carrierRow = page.locator(`[data-sidebar-list-area] [data-row-key="session:${carrierId}"]`)
+  await carrierRow.waitFor({ state: 'visible', timeout: 5_000 })
   await detachBtn.click()
   await page.waitForFunction(
     () => {
@@ -156,6 +160,7 @@ export default async function check({ page, context, baseUrl, dshHome }) {
     { timeout: 5_000 },
   )
   assert.equal(await heroChip.getAttribute('aria-expanded'), 'false')
+  assert.ok(await carrierRow.isHidden(), 'Unscoped draft must not appear under a workspace')
   const unscopedChipText = (await heroChip.getAttribute('aria-label')) ?? ''
   assert.match(unscopedChipText, /不使用工作区|No workspace/)
   const renderedPseudoLabel = await heroChip.evaluate((btn) => {
@@ -225,6 +230,12 @@ export default async function check({ page, context, baseUrl, dshHome }) {
     { timeout: 5_000 },
   )
   assert.equal((await heroChip.innerText()).trim(), initialChipText)
+  await carrierRow.waitFor({ state: 'visible', timeout: 5_000 })
+  const waitForComposerFocus = () => page.waitForFunction(
+    () => document.activeElement?.matches('[data-conversation-region="composer"] [contenteditable="true"]'),
+    null, { timeout: 5_000 },
+  )
+  await waitForComposerFocus()
   const chipTextNodePreserved = await heroChip.evaluate((btn) => {
     const span = Array.from(btn.children).find(
       (el) => el.tagName === 'SPAN' && !el.id.endsWith('-mark'),
@@ -244,6 +255,8 @@ export default async function check({ page, context, baseUrl, dshHome }) {
     null,
     { timeout: 5_000 },
   )
+
+  await waitForComposerFocus()
 
   // 6. Every lifecycle route rejects unauthenticated requests.
   const unauthStatuses = {}
@@ -425,6 +438,9 @@ export default async function check({ page, context, baseUrl, dshHome }) {
   fs.mkdirSync(orphanDir, { recursive: true, mode: 0o700 })
   fs.writeFileSync(path.join(orphanDir, 'note.txt'), 'orphan payload')
   const session2Row = page.locator(`[data-row-key="session:${session2Id}"]`).first()
+  // Return from Settings and make session 2 the main view so archive triggers clearMain().
+  await session2Row.click()
+  await page.locator(`[data-conversation-session="${session2Id}"]`).waitFor({ state: 'visible', timeout: 8_000 })
   await session2Row.click({ button: 'right' })
   const archiveMenu = page.getByRole('menu').last()
   await archiveMenu.getByText(/归档会话|Archive session/).click()
@@ -440,6 +456,12 @@ export default async function check({ page, context, baseUrl, dshHome }) {
   }
   assert.equal(fs.existsSync(dir2Path), true)
   await dismissOpenDialogs(page)
+  await page.locator('[data-conversation-content] [data-dsh-unscoped-active="true"]').waitFor({ state: 'visible', timeout: 8_000 })
+  await editor.click({ timeout: 5_000 })
+  assert.ok(await menu.isHidden(), 'Clicking the recovered composer must not open the workspace picker')
+  await page.keyboard.type('after archive')
+  assert.match(await editor.innerText(), /after archive/)
+  assert.ok(await menu.isHidden())
   if (!(await settingsPanel.isVisible().catch(() => false))) {
     await runWithDialogsCleared(page, () => page.getByRole('button', { name: /^(插件|Plugins)$/ }).first().click())
     if (!(await settingsPanel.isVisible({ timeout: 2_000 }).catch(() => false))) {

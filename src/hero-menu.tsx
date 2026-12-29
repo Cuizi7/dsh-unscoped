@@ -106,6 +106,16 @@ function isPointInsideRect(x: number, y: number, rect: DOMRect): boolean {
   return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
 }
 
+function focusComposerEditor(): void {
+  if (window.matchMedia?.('(pointer: coarse)').matches) return
+  window.requestAnimationFrame(() => {
+    document.querySelector<HTMLElement>(
+      '[data-conversation-region="composer"] [contenteditable="true"]:not([aria-disabled="true"]), ' +
+      '[data-conversation-region="composer"] textarea:not(:disabled)',
+    )?.focus()
+  })
+}
+
 function findChipLabelSpan(chip: HTMLElement): HTMLElement | null {
   for (const child of Array.from(chip.children)) {
     if (child.tagName === 'SPAN' && !child.id.endsWith('-mark')) {
@@ -339,7 +349,7 @@ export function HeroUnscopedWorkspaceSlot({
     (workspaceId: string) => {
       setAddFlowOpen(false)
       onClose()
-      void controller.selectWorkspace(workspaceId, onPick)
+      void controller.selectWorkspace(workspaceId, onPick).then(focusComposerEditor)
     },
     [controller, onClose, onPick],
   )
@@ -353,7 +363,7 @@ export function HeroUnscopedWorkspaceSlot({
     setChipPointerHovered(false)
     setChipFocusHovered(false)
     onClose()
-    void controller.activateUnscoped(sid || undefined).catch(() => {})
+    void controller.activateUnscoped(sid || undefined).then(focusComposerEditor).catch(() => {})
   }, [anchorRef, controller, onClose])
 
   const handleOpenAddWorkspace = useCallback(() => {

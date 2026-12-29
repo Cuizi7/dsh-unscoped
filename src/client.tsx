@@ -33,6 +33,29 @@ export function apply(ctx: Record<string, any>): void {
     return () => style.remove()
   }, 'dsh-unscoped: styles')
   ctx.effect(() => {
+    if (typeof document === 'undefined') return () => {}
+    const carrierStyle = document.createElement('style')
+    carrierStyle.dataset.dshUnscopedCarrierStyle = 'true'
+    document.head.appendChild(carrierStyle)
+    const sync = () => {
+      const { unscopedActive, carrierSessionId: id } = controller.getSnapshot()
+      if (!unscopedActive || !id) {
+        carrierStyle.textContent = ''
+        return
+      }
+      const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(id)
+        : id.replace(/["\\]/g, '\\$&')
+      carrierStyle.textContent = `[data-sidebar-list-area] [data-row-key="session:${escaped}"] { display: none !important; }`
+    }
+    sync()
+    const unsubscribe = controller.subscribe(sync)
+    return () => {
+      unsubscribe()
+      carrierStyle.remove()
+    }
+  }, 'dsh-unscoped: sidebar carrier')
+  ctx.effect(() => {
     const sync = () => {
       const row = Object.values(ctx.sessions.list.getSnapshot().byId).find((item: any) => (item?.retainedBy?.mainView ?? 0) > 0) as any
       controller.syncActiveSession(row?.id ?? row?.sessionId)

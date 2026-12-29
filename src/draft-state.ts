@@ -31,6 +31,7 @@ export interface DraftControllerDeps {
     readonly list: {
       getSnapshot(): {
         readonly phase: string
+        readonly archivedSessionIds?: readonly string[]
         readonly items: readonly {
           readonly workspaceId: string
           readonly sessionIds: readonly string[]
@@ -203,12 +204,23 @@ export class UnscopedDraftController {
 
   syncActiveSession(sessionId: string | undefined): void {
     if (this.disposed) return
+    const prevWasUngrouped = Boolean(this.activeSessionId && this.isNonBlankUngrouped(this.activeSessionId))
     this.activeSessionId = sessionId
     if (this.inFlightMaterialize) {
       this.deferredActiveSessionId = sessionId
       return
     }
-    if (!sessionId) return
+    if (!sessionId) {
+      if (
+        (this.pendingInheritUnscoped || prevWasUngrouped || this.snapshot.unscopedActive) &&
+        this.deps.workspaces.list.getSnapshot().items.length > 0
+      ) {
+        this.recoverUnscoped()
+      } else if (this.snapshot.unscopedActive) {
+        this.leaveUnscoped()
+      }
+      return
+    }
 
     if (!this.isSessionBlank(sessionId)) {
       this.pendingInheritUnscoped = false
@@ -220,12 +232,15 @@ export class UnscopedDraftController {
     }
 
     if (this.pendingInheritUnscoped) {
-      this.pendingInheritUnscoped = false
-      void this.activateUnscoped(sessionId)
+      this.recoverUnscoped(sessionId)
       return
     }
 
     if (this.snapshot.unscopedActive) {
+      if (!this.isWorkspaceBackedBlank(sessionId)) {
+        this.recoverUnscoped()
+        return
+      }
       this.bindCarrierSession(sessionId)
       this.updateSnapshot({
         unscopedActive: true,
@@ -233,6 +248,16 @@ export class UnscopedDraftController {
         carrierSessionId: sessionId,
       })
     }
+  }
+
+  private recoverUnscoped(sessionId?: string): void {
+    this.pendingInheritUnscoped = false
+    void this.activateUnscoped(sessionId).catch(() => {
+      // DSH already reports creation failures. Don't carry the failed choice into the next draft.
+      if (!this.pendingInheritUnscoped) return
+      this.pendingInheritUnscoped = false
+      if (this.snapshot.unscopedActive) this.leaveUnscoped()
+    })
   }
 
   private t(key: LocaleKey): string {
@@ -244,7 +269,7 @@ export class UnscopedDraftController {
     const wsSnapshot = this.deps.workspaces.list.getSnapshot()
     const targetCarrier = currentSessionId ?? this.activeSessionId
 
-    if (targetCarrier && this.isSessionBlank(targetCarrier)) {
+    if (targetCarrier && this.isWorkspaceBackedBlank(targetCarrier)) {
       this.bindCarrierSession(targetCarrier)
       this.updateSnapshot({
         unscopedActive: true,
@@ -377,6 +402,13 @@ export class UnscopedDraftController {
     if (typeof snap?.blank === 'boolean') return snap.blank
     const summary = this.deps.sessions.list.getSnapshot().byId[sessionId]
     return typeof summary?.blank === 'boolean' ? summary.blank : true
+  }
+
+  private isWorkspaceBackedBlank(sessionId: string): boolean {
+    const wsSnapshot = this.deps.workspaces.list.getSnapshot()
+    return this.isSessionBlank(sessionId) &&
+      !(wsSnapshot.archivedSessionIds ?? []).includes(sessionId) &&
+      wsSnapshot.items.some((ws) => ws.sessionIds.includes(sessionId))
   }
 
   private isNonBlankUngrouped(sessionId: string): boolean {

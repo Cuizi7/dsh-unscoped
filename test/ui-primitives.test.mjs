@@ -19,7 +19,7 @@ Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVI
 const { createRoot } = await import('react-dom/client')
 const { outputFiles } = buildSync({
   stdin: {
-    contents: "export * from './ui-primitives.tsx'; export * from './hero-menu.tsx'; export * from './settings-panel.tsx'; export * from './session-actions.tsx'",
+    contents: "export * from './ui-primitives.tsx'; export * from './hero-menu.tsx'; export * from './settings-panel.tsx'; export * from './session-actions.tsx'; export * from './client.tsx'",
     resolveDir: path.join(root, 'src'),
   },
   jsx: 'automatic', bundle: true, packages: 'external', platform: 'node', write: false,
@@ -74,6 +74,42 @@ test('slot hooks bind locale and use managed lifecycle registrations', () => {
   assert.match(ungrouped, /subtree: true/)
   assert.match(settings, /inject: \(\) => \(\{ statusStore \}\)/)
   assert.doesNotMatch(settings, /ctx\.locale\.t/)
+})
+
+test('client hides only the active sidebar carrier and removes its style on disposal', async t => {
+  const sidebar = document.body.appendChild(document.createElement('div'))
+  sidebar.setAttribute('data-sidebar-list-area', '')
+  sidebar.innerHTML = '<div data-row-key="session:one"></div><div data-row-key="session:two"></div>'
+  const [one, two] = sidebar.children
+  const cleanups = []
+  t.after(() => sidebar.remove())
+  t.mock.method(globalThis, 'fetch', async () => ({ status: 403 }))
+  let controller
+  ui.exports.apply({
+    effect: setup => cleanups.push(setup()),
+    locale: { bind: () => translate(en), register() {} },
+    slots: {
+      inject: (name, setup) => { if (name === 'conversation.hero.workspace') setup() },
+      register: slot => { controller = slot.inject().controller },
+    },
+    sessions: { list: { getSnapshot: () => ({ byId: {} }) }, binding: () => undefined },
+    workspaces: { list: { getSnapshot: () => ({ items: [{ sessionIds: ['one', 'two'] }] }) } },
+    uiWorkspace: { startSession() {} },
+  })
+  const selector = 'style[data-dsh-unscoped-carrier-style="true"]'
+  const style = document.head.querySelector(selector)
+  assert.equal(style.textContent, '')
+  await controller.activateUnscoped('one')
+  assert.equal(window.getComputedStyle(one).display, 'none')
+  assert.notEqual(window.getComputedStyle(two).display, 'none')
+  controller.syncActiveSession('two')
+  assert.notEqual(window.getComputedStyle(one).display, 'none')
+  assert.equal(window.getComputedStyle(two).display, 'none')
+  await controller.selectWorkspace('ws', () => {})
+  assert.equal(style.textContent, '')
+  assert.notEqual(window.getComputedStyle(two).display, 'none')
+  for (const cleanup of cleanups.reverse()) cleanup?.()
+  assert.equal(document.head.querySelector(selector), null)
 })
 
 async function mountMainViewDelete(t, activePanelId) {
@@ -149,7 +185,7 @@ test('first visible menu is anchored and Enter selects once without a directory 
     useDirectoryFlow: select => select(false), useWorkspaces: select => select({ items }),
     controller: {
       subscribe: () => () => {}, getSnapshot: () => snapshot,
-      selectWorkspace: id => picks.push(id),
+      selectWorkspace: async id => picks.push(id),
       activateUnscoped: async () => { picks.push('unscoped') },
     },
   })))

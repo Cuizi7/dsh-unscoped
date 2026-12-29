@@ -203,6 +203,71 @@ function createFakeClientEnv() {
   }
 }
 
+for (const kind of ['ungrouped', 'archived']) {
+  test(`activateUnscoped replaces a blank ${kind} session with a live workspace carrier`, async () => {
+    const env = createFakeClientEnv()
+    env.makeClientSession('carrier-1')
+    const blank = env.makeClientSession('blank')
+    if (kind === 'archived') {
+      env.workspacesSnapshot.items[0].sessionIds.push('blank')
+      env.workspacesSnapshot.archivedSessionIds = ['blank']
+    }
+    const ctrl = new UnscopedDraftController(env)
+    ctrl.syncActiveSession(blank.sessionId)
+    await ctrl.activateUnscoped(blank.sessionId)
+    assert.deepEqual(env.openedWorkspaces, ['ws-1'])
+    assert.equal(env.getActiveMainSessionId(), 'carrier-1')
+    assert.equal(ctrl.getSnapshot().carrierSessionId, 'carrier-1')
+    ctrl.dispose()
+  })
+}
+
+test('clearing an archived active Ungrouped session reopens an editable unscoped draft', () => {
+  const env = createFakeClientEnv()
+  env.makeClientSession('carrier-1')
+  env.makeClientSession('chat', { blank: false })
+  const ctrl = new UnscopedDraftController(env)
+  ctrl.syncActiveSession('chat')
+  env.workspacesSnapshot.archivedSessionIds = ['chat']
+  ctrl.syncActiveSession(undefined)
+  assert.deepEqual(env.openedWorkspaces, ['ws-1'])
+  assert.equal(env.getActiveMainSessionId(), 'carrier-1')
+  assert.equal(ctrl.getSnapshot().unscopedActive, true)
+  assert.equal(ctrl.getSnapshot().carrierSessionId, 'carrier-1')
+  ctrl.dispose()
+})
+
+test('failed archive recovery does not turn the next ordinary workspace draft unscoped', async () => {
+  const env = createFakeClientEnv()
+  env.makeClientSession('chat', { blank: false })
+  env.makeClientSession('carrier-1')
+  env.uiWorkspace.openWorkspace = async () => { throw new Error('create failed') }
+  const ctrl = new UnscopedDraftController(env)
+  ctrl.syncActiveSession('chat')
+  ctrl.syncActiveSession(undefined)
+  await new Promise(resolve => setImmediate(resolve))
+  ctrl.syncActiveSession('carrier-1')
+  assert.equal(ctrl.getSnapshot().unscopedActive, false)
+  ctrl.dispose()
+})
+
+test('an active unscoped draft replaces a detached blank and exits if all workspaces disappear', async () => {
+  const env = createFakeClientEnv()
+  env.makeClientSession('carrier-1')
+  env.makeClientSession('carrier-2')
+  env.makeClientSession('detached')
+  const ctrl = new UnscopedDraftController(env)
+  await ctrl.activateUnscoped('carrier-2')
+  ctrl.syncActiveSession('detached')
+  assert.deepEqual(env.openedWorkspaces, ['ws-1'])
+  assert.equal(ctrl.getSnapshot().carrierSessionId, 'carrier-1')
+  env.workspacesSnapshot.items = []
+  ctrl.syncActiveSession(undefined)
+  assert.equal(ctrl.getSnapshot().unscopedActive, false)
+  assert.equal(ctrl.getSnapshot().carrierSessionId, undefined)
+  ctrl.dispose()
+})
+
 test('activateUnscoped keeps non-turn slash commands in Hero draft, then materializes on first prompt with optimistic echo handoff', async () => {
   const env = createFakeClientEnv()
   const carrier = env.makeClientSession('carrier-1')
