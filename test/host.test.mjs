@@ -154,13 +154,14 @@ function createFakeHost(dshHome) {
     },
   }
 
-  async function invokeHttp({ method = 'POST', body = '{}', peer } = {}) {
-    const route = routes.get(MATERIALIZE_PATH)
+  async function invokeHttp({ url = MATERIALIZE_PATH, method = 'POST', body = '{}', peer } = {}) {
+    const route = routes.get(url.split('?')[0])
     assert.ok(route, `route ${MATERIALIZE_PATH} not registered`)
     assert.equal(route.kind, 'exact')
-    assert.equal(route.auth ?? 'required', 'required')
+    assert.equal(route.auth, 'required')
 
     const req = new EventEmitter()
+    req.url = url
     req.method = method
     req.headers = { 'content-type': 'application/json' }
     req.destroy = () => {}
@@ -206,6 +207,7 @@ function createFakeHost(dshHome) {
 
   return {
     ctx,
+    services,
     makeAgent,
     agentsById,
     createCalls,
@@ -218,7 +220,7 @@ function createFakeHost(dshHome) {
 
 test('Host plugin metadata and owner-only HTTP admission gates', async () => {
   assert.equal(name, 'dsh-unscoped')
-  assert.deepEqual(inject, ['webServer', 'sessionController'])
+  assert.deepEqual(inject, ['webServer', 'sessionController', 'workspaceRegistry', 'sessionPersistence'])
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-unscoped-host-'))
   const host = createFakeHost(tmp)
@@ -639,4 +641,61 @@ test('managed path helpers match absolute child boundaries across platforms', as
     assert.equal(child(p, roots), undefined)
     assert.equal(direct(p, roots), false)
   }
+})
+
+test('lifecycle routes enforce owner, method, no-store, POST size and GET metadata options', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-routes-'))
+  const host = createFakeHost(tmp)
+  t.after(() => { host.restoreEnv(); fs.rmSync(tmp, { recursive: true, force: true }) })
+  apply(host.ctx, {})
+  const peer = { role: 'owner' }
+  for (const endpoint of ['status', 'cleanup', 'delete-session']) {
+    const url = '/dsh-unscoped/api/' + endpoint
+    const method = endpoint === 'status' ? 'GET' : 'POST'
+    const forbidden = await host.invokeHttp({ url, method, peer: { role: 'guest' } })
+    assert.equal(forbidden.status, 403)
+    assert.equal(forbidden.headers['cache-control'], 'no-store')
+    const wrong = await host.invokeHttp({ url, method: 'PUT', peer })
+    assert.equal(wrong.status, 405)
+    assert.equal(wrong.headers.allow, method)
+    if (method === 'POST') {
+      assert.equal((await host.invokeHttp({ url, peer, body: 'x'.repeat(65537) })).status, 413)
+      assert.equal((await host.invokeHttp({ url, peer, body: '{' })).status, 400)
+    } else {
+      for (const param of ['1', 'true']) {
+        const res = await host.invokeHttp({ url: url + '?metaOnly=' + param, peer, method })
+        assert.equal(res.json.metaOnly, true)
+        assert.equal(res.json.summary, undefined)
+      }
+      assert.equal((await host.invokeHttp({ url, peer, method })).json.summary.activeDirCount, 0)
+    }
+  }
+})
+
+test('delete-session and cleanup share one queue across routes', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-queue-'))
+  const host = createFakeHost(tmp)
+  t.after(() => { host.restoreEnv(); fs.rmSync(tmp, { recursive: true, force: true }) })
+  const root = path.join(tmp, 'unscoped-sessions')
+  const headers = ['a', 'b'].map(id => ({ id, cwd: path.join(root, id) }))
+  for (const { cwd } of headers) fs.mkdirSync(cwd, { recursive: true })
+  const order = []
+  host.services.sessionPersistence = { list: async () => headers }
+  host.services.workspaceRegistry = {
+    archivedSessionIds: ['b'],
+    async deleteSession(id) {
+      order.push('start ' + id)
+      if (id === 'a') await new Promise(resolve => setTimeout(resolve, 20))
+      order.push('end ' + id)
+      return [id]
+    },
+  }
+  apply(host.ctx, {})
+  const post = (endpoint, req) => host.invokeHttp({
+    url: '/dsh-unscoped/api/' + endpoint, peer: { role: 'owner' }, body: JSON.stringify(req),
+  })
+  const results = await Promise.all([post('delete-session', { sessionId: 'a' }), post('cleanup', { dirNames: ['b'] })])
+  assert.deepEqual(results.map(r => r.status), [200, 200])
+  assert.deepEqual(order, ['start a', 'end a', 'start b', 'end b'])
+  assert.deepEqual(fs.readdirSync(root), [])
 })
