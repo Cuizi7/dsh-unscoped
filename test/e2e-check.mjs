@@ -300,8 +300,18 @@ export default async function check({ page, context, baseUrl, dshHome }) {
     typeof uploadAndRestage.mat.receiptMap?.[uploadAndRestage.oldReceiptId] === 'string',
     'Expected restaged receiptId in receiptMap',
   )
-  // Remove that synthetic materialize folder before testing real UI Enter send below
-  fs.rmSync(uploadAndRestage.mat.cwd, { recursive: true, force: true })
+  // Remove the synthetic blank session and its directory before testing Enter below.
+  const delSynthetic = await page.evaluate(async (sessionId) => {
+    const resp = await fetch('/dsh-unscoped/api/delete-session', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId, onlyIfBlank: true }),
+    })
+    return { status: resp.status, body: await resp.json() }
+  }, uploadAndRestage.mat.sessionId)
+  assert.equal(delSynthetic.status, 200, JSON.stringify(delSynthetic))
+  assert.equal(fs.existsSync(uploadAndRestage.mat.cwd), false)
 
   // 8. Real end-to-end user flow: type a prompt in Hero composer while in "不使用工作区" and press Enter!
   const carrierIdBeforeSend = await page

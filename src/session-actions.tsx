@@ -73,14 +73,24 @@ export function SessionDeleteConfirmDialog({ ctx, statusStore, t }: any) {
   const shared = row ? statusStore.countSharingSessions(sessionId) > 0 : target?.shared ?? false
   const confirm = async () => {
     const wasMainView = (row?.retainedBy?.mainView ?? 0) > 0
+    const prevPanelId = ctx.get?.('layout')?.panelInfo?.getSnapshot?.()?.activePanelId ?? null
+    const restorePanelIfNeeded = () => {
+      if (prevPanelId !== null) ctx.get?.('layout')?.selectPanel?.(prevPanelId)
+    }
     setDeleting(true)
     setError(null)
-    if (wasMainView) ctx.uiWorkspace.startSession()
+    if (wasMainView) {
+      ctx.uiWorkspace.startSession()
+      restorePanelIfNeeded()
+    }
     try {
       await statusStore.deleteSession(sessionId)
       statusStore.closeDeleteSession()
     } catch (cause) {
-      if (wasMainView) ctx.uiWorkspace.openSession?.(sessionId)
+      if (wasMainView) {
+        ctx.uiWorkspace.openSession?.(sessionId)
+        restorePanelIfNeeded()
+      }
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
       setDeleting(false)

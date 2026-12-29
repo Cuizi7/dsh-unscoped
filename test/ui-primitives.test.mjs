@@ -76,14 +76,19 @@ test('slot hooks bind locale and use managed lifecycle registrations', () => {
   assert.doesNotMatch(settings, /ctx\.locale\.t/)
 })
 
-test('deleting the mainView session releases it before deletion and restores it on failure', async t => {
+async function mountMainViewDelete(t, activePanelId) {
   const pending = Promise.withResolvers()
   const calls = []
+  const layout = {
+    panelInfo: { getSnapshot: () => ({ activePanelId }) },
+    selectPanel: id => calls.push('select ' + id),
+  }
   const sessions = { byId: { session1: { retainedBy: { mainView: 1 } } } }
   const snapshot = { deleteRequest: { sessionId: 'session1' } }
   await mount(t, createElement(ui.exports.SessionDeleteConfirmDialog, {
     t: translate(en),
     ctx: {
+      get: key => key === 'layout' ? layout : undefined,
       sessions: { list: { getSnapshot: () => sessions } },
       uiWorkspace: {
         startSession: () => calls.push('start'),
@@ -104,6 +109,24 @@ test('deleting the mainView session releases it before deletion and restores it 
   }))
 
   await click('[data-modal-autofocus]')
+  return { calls, pending }
+}
+
+test('deleting the mainView session preserves the plugins panel on success', async t => {
+  const { calls, pending } = await mountMainViewDelete(t, 'plugins')
+  assert.deepEqual(calls, ['start', 'select plugins', 'delete session1'])
+  await act(async () => pending.resolve())
+  assert.deepEqual(calls, ['start', 'select plugins', 'delete session1', 'close'])
+})
+
+test('failed mainView deletion restores the plugins panel after reopening the session', async t => {
+  const { calls, pending } = await mountMainViewDelete(t, 'plugins')
+  await act(async () => pending.reject(new Error('Deletion failed')))
+  assert.deepEqual(calls, ['start', 'select plugins', 'delete session1', 'open session1', 'select plugins'])
+})
+
+test('deleting the mainView session releases and restores it without selecting a panel when none is active', async t => {
+  const { calls, pending } = await mountMainViewDelete(t, null)
   assert.deepEqual(calls, ['start', 'delete session1'])
   await act(async () => pending.reject(new Error('Deletion failed')))
   assert.deepEqual(calls, ['start', 'delete session1', 'open session1'])
