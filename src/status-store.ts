@@ -97,6 +97,7 @@ export class UnscopedStatusStore {
       body: JSON.stringify({ sessionId }),
     })
     if (!response.ok) throw new Error((await response.json().catch(() => null))?.message ?? `Delete failed (${response.status})`)
+    void this.sessions?.refresh?.()?.catch?.(() => {})
     return response.json()
   }
 
@@ -114,6 +115,7 @@ export class UnscopedStatusStore {
       body: JSON.stringify({ dirNames }),
     })
     if (!response.ok) throw new Error((await response.json().catch(() => null))?.message ?? `Cleanup failed (${response.status})`)
+    void this.sessions?.refresh?.()?.catch?.(() => {})
     return response.json()
   }
 }

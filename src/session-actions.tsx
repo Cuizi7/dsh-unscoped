@@ -99,10 +99,10 @@ export function SessionDeleteConfirmDialog({ ctx, statusStore, t }: any) {
         </div>
       }
     >
-      <p>
-        {row.title || t('session.untitled')} ·{' '}
-        {abbreviateHome(statusStore.resolveSessionCwd(sessionId) ?? '')}
-      </p>
+      <div className="dsh-unscoped-modal-target">
+        <strong>{row.title || row.displayTitle || t('session.untitled')}</strong>
+        <code>{abbreviateHome(statusStore.resolveSessionCwd(sessionId) ?? '')}</code>
+      </div>
       <p>{shared ? t('session.deleteConfirmShared') : t('session.deleteConfirmExclusive')}</p>
       {error && <p role="alert">{error}</p>}
     </UnscopedModal>

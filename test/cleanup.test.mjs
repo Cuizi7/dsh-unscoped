@@ -49,7 +49,7 @@ function fixture(t) {
     return header
   }
   return {
-    tmp, root, services, live, stored, archivedSessionIds, add, dir, deleted, nowMs,
+    tmp, root, ctx, services, live, stored, archivedSessionIds, add, dir, deleted, nowMs,
     status: (metaOnly = false) => executeStatusQuery(ctx, {}, { ...opts, metaOnly }),
     cleanup: (dirNames, extra = {}) => executeCleanupDirs(ctx, {}, { dirNames, ...extra }, opts),
     remove: (sessionId, extra = {}) => executeDeleteSession(ctx, {}, { sessionId, ...extra }, opts),
@@ -171,6 +171,37 @@ test('delete-session preserves nested forks and removes only the last exclusive 
   f.stored.get('b').cwd = shared
   assert.equal((await f.remove('b')).body.directoryRemoved, true)
   assert.equal(fs.existsSync(shared), false)
+})
+
+test('delete-session releases live agent leases before registry deletion and emits cold removal', async t => {
+  const f = fixture(t)
+  const liveCwd = f.dir('live')
+  const liveHeader = f.add('live', liveCwd)
+  let disposed = false
+  const agent = {
+    session: { header: liveHeader },
+    cancel() {},
+    scope: { async dispose() { disposed = true; f.live.delete('live') } },
+  }
+  f.services.agents = { list: () => [agent], get: id => id === 'live' ? agent : undefined }
+  const removed = []
+  f.ctx.emit = (event, id) => removed.push([event, id])
+  f.services.workspaceRegistry.deleteSession = async id => {
+    assert.equal(disposed, true)
+    f.live.delete(id)
+    f.stored.delete(id)
+    return [id]
+  }
+  assert.equal((await f.remove('live')).body.directoryRemoved, true)
+  const coldCwd = f.dir('cold-delete')
+  f.add('cold-delete', coldCwd)
+  f.services.agents.get = () => undefined
+  f.services.workspaceRegistry.deleteSession = async id => {
+    f.stored.delete(id)
+    return [id]
+  }
+  assert.equal((await f.remove('cold-delete')).body.directoryRemoved, true)
+  assert.deepEqual(removed, [['api-session/removed', 'cold-delete']])
 })
 
 test('reject invalid requests, real projects, symlinks and traversal before deleting sessions', async t => {

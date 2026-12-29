@@ -83,6 +83,15 @@ function liveSession(ctx: Context, id: string) {
   return getService(ctx, 'sessions')?.get?.(id) ?? getService(ctx, 'agents')?.get?.(id)?.session
 }
 
+function emitSessionRemoved(ctx: Context, sessionId: string): void {
+  try {
+    const emit = ctx.emit
+    if (typeof emit === 'function') emit.call(ctx, 'api-session/removed', sessionId)
+  } catch {
+    // Some test and host proxies intentionally omit optional emitters.
+  }
+}
+
 async function collectCatalog(ctx: Context, root: Root, excluded = new Set<string>()): Promise<Catalog> {
   const headers = new Map<string, Header>()
   const live = new Map<string, any>()
@@ -189,6 +198,42 @@ function rootAncestor(header: Header, headers: Map<string, Header>): Header | un
     current = headers.get(current.parentSession)
   }
   return current
+}
+
+async function releaseLiveDeletionTree(ctx: Context, catalog: Catalog, rootId: string): Promise<Set<string>> {
+  const children = new Map<string, Header[]>()
+  for (const header of catalog.headers.values()) {
+    if (!isChild(header) || !header.parentSession) continue
+    const siblings = children.get(header.parentSession) ?? []
+    siblings.push(header)
+    children.set(header.parentSession, siblings)
+  }
+  const ordered: string[] = []
+  const visiting = new Set<string>()
+  const visit = (id: string) => {
+    if (visiting.has(id)) return
+    visiting.add(id)
+    for (const child of children.get(id) ?? []) visit(child.id)
+    ordered.push(id)
+  }
+  visit(rootId)
+  const agents = getService(ctx, 'agents')
+  for (const memberId of ordered) {
+    agents?.get?.(memberId)?.cancel?.({ kind: 'disposed' })
+  }
+  const disposedLiveIds = new Set<string>()
+  for (const memberId of ordered) {
+    const liveAgent = agents?.get?.(memberId)
+    if (!liveAgent) continue
+    if (typeof liveAgent.scope?.dispose === 'function') {
+      await liveAgent.scope.dispose()
+      disposedLiveIds.add(memberId)
+    } else if (typeof liveAgent.dispose === 'function') {
+      await liveAgent.dispose()
+      disposedLiveIds.add(memberId)
+    }
+  }
+  return disposedLiveIds
 }
 
 function timestamp(value: number | string | undefined, fallback: number): number {
@@ -376,7 +421,11 @@ export async function executeDeleteSession(
 
   let deletedSessionIds: readonly string[]
   try {
+    const disposedLiveIds = await releaseLiveDeletionTree(ctx, catalog, id)
     deletedSessionIds = await getService(ctx, 'workspaceRegistry').deleteSession(id)
+    for (const deletedId of deletedSessionIds) {
+      if (!disposedLiveIds.has(deletedId)) emitSessionRemoved(ctx, deletedId)
+    }
   } catch (error) {
     const message = messageOf(error)
     const conflict = /lock|timeout|timed out|origin|busy/i.test(String(error))
@@ -437,7 +486,11 @@ export async function executeCleanupDirs(
             skippedActiveDirs.push(dirName)
             continue directories
           }
+          const disposedLiveIds = await releaseLiveDeletionTree(ctx, catalog, sessionId)
           const ids = await registry.deleteSession(sessionId)
+          for (const deletedId of ids) {
+            if (!disposedLiveIds.has(deletedId)) emitSessionRemoved(ctx, deletedId)
+          }
           for (const id of ids) deleted.add(id)
         }
         if (!original) continue

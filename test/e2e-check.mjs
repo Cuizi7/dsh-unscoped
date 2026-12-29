@@ -42,6 +42,13 @@ async function saveScreenshot(page, name) {
   await page.screenshot({ path: path.join(shotDir, name), fullPage: true })
 }
 
+async function setTheme(page, theme) {
+  await page.evaluate((value) => {
+    document.body.toggleAttribute('data-ds-dark-theme', value === 'dark')
+    document.documentElement.style.colorScheme = value
+  }, theme)
+}
+
 export default async function check({ page, context, baseUrl, dshHome }) {
   const pickerKind = await page.evaluate(() => window.__DSH_DIRECTORY_PICKER_BACKEND__?.kind)
   if (pickerKind !== 'browse' && context) {
@@ -180,10 +187,7 @@ export default async function check({ page, context, baseUrl, dshHome }) {
 
   // Check both light and dark themes render cleanly with non-transparent surface and zero horizontal overflow
   for (const theme of ['light', 'dark']) {
-    await page.evaluate((t) => {
-      document.documentElement.dataset.theme = t
-      document.documentElement.style.colorScheme = t
-    }, theme)
+    await setTheme(page, theme)
     const metrics = await menu.evaluate((el) => {
       const style = window.getComputedStyle(el)
       const rect = el.getBoundingClientRect()
@@ -197,7 +201,7 @@ export default async function check({ page, context, baseUrl, dshHome }) {
     assert.equal(metrics.rightOverflow, false, `Menu must not overflow viewport in ${theme} theme`)
     await saveScreenshot(page, `hero-menu-${theme}.png`)
   }
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'light' })
+  await setTheme(page, 'light')
 
   // The add-workspace action must open directory.browser directly in one click.
   const addWorkspace = page.getByTestId('dsh-unscoped-add-workspace')
@@ -352,11 +356,12 @@ export default async function check({ page, context, baseUrl, dshHome }) {
   await sessionMenu.getByText(/删除会话|Delete session/).click()
   const deleteDialog = page.getByTestId('dsh-unscoped-delete-modal')
   await deleteDialog.waitFor({ state: 'visible', timeout: 5_000 })
+  await sessionMenu.waitFor({ state: 'hidden', timeout: 3_000 }).catch(() => {})
   for (const theme of ['light', 'dark']) {
-    await page.evaluate((value) => { document.documentElement.dataset.theme = value }, theme)
+    await setTheme(page, theme)
     await saveScreenshot(page, `delete-modal-${theme}.png`)
   }
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'light' })
+  await setTheme(page, 'light')
   await deleteDialog.locator('[data-modal-autofocus]').click()
   await session1Row.waitFor({ state: 'detached', timeout: 10_000 })
   assert.equal(fs.existsSync(createdCwd), false)
@@ -421,7 +426,7 @@ export default async function check({ page, context, baseUrl, dshHome }) {
   await page.getByTestId('dsh-unscoped-residual-row').nth(1).waitFor({ state: 'visible', timeout: 8_000 })
   assert.equal(await page.getByTestId('dsh-unscoped-residual-row').count(), 2)
   for (const theme of ['light', 'dark']) {
-    await page.evaluate((value) => { document.documentElement.dataset.theme = value }, theme)
+    await setTheme(page, theme)
     assert.equal(await settingsPanel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), true)
     await saveScreenshot(page, `settings-cleanup-${theme}.png`)
   }
@@ -429,7 +434,7 @@ export default async function check({ page, context, baseUrl, dshHome }) {
   assert.equal(await settingsPanel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), true)
   await saveScreenshot(page, 'settings-cleanup-mobile-390.png')
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.evaluate(() => { document.documentElement.dataset.theme = 'light' })
+  await setTheme(page, 'light')
   await page.getByTestId('dsh-unscoped-cleanup-all').click()
   await page.getByTestId('dsh-unscoped-cleanup-confirm').waitFor({ state: 'visible', timeout: 5_000 })
   await page.getByTestId('dsh-unscoped-cleanup-confirm-btn').click()

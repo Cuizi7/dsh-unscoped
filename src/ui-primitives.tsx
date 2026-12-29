@@ -54,13 +54,19 @@ export const UNSCOPED_STYLES_CSS = `
 .dsh-unscoped-settings-notice { padding: 12px 16px; border-top: .5px solid var(--dsw-alias-border-l2); font-size: 13px; }
 .dsh-unscoped-row-icon-btn { width: 24px; height: 24px; margin: -4px; padding: 4px; border: 0; background: transparent; color: var(--dsw-alias-label-secondary); }
 @media (hover: none) { .dsh-unscoped-row-icon-btn { display: none; } }
-.dsh-unscoped-modal-mask { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 16px; backdrop-filter: var(--dsw-mask-blur); }
+.dsh-unscoped-modal-mask { position: fixed; inset: 0; z-index: 1200; display: grid; place-items: center; padding: 16px; backdrop-filter: var(--dsw-mask-blur); }
 .dsh-unscoped-modal-mask::after { content: ''; position: absolute; inset: 0; z-index: -1; background: var(--dsw-alias-bg-mask-1); }
 .dsh-unscoped-modal-card { width: min(440px, 100%); border-radius: var(--dsw-radius-panel, 16px); background: var(--dsw-alias-bg-layer-2); box-shadow: var(--dsw-elevation-prominent); padding-bottom: 24px; color: var(--dsw-alias-label-primary); }
 .dsh-unscoped-modal-header { display: flex; align-items: center; gap: 8px; padding: 20px 24px 0; }
 .dsh-unscoped-modal-header h2 { flex: 1; margin: 0; font-size: 16px; line-height: 22px; }
-.dsh-unscoped-modal-header button { border: 0; background: transparent; color: var(--dsw-alias-label-secondary); font-size: 20px; cursor: pointer; }
-.dsh-unscoped-modal-body { padding: 16px 24px 24px; }
+.dsh-unscoped-modal-close { display: inline-flex; width: 28px; height: 28px; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: var(--dsw-radius-sm, 8px); background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; }
+.dsh-unscoped-modal-close:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+.dsh-unscoped-modal-body { display: flex; flex-direction: column; gap: 10px; padding: 12px 24px 20px; color: var(--dsw-alias-label-secondary); font-size: 14px; line-height: 22px; }
+.dsh-unscoped-modal-body p { margin: 0; }
+.dsh-unscoped-modal-body [role="alert"] { color: var(--dsw-alias-state-error-primary); font-size: 13px; }
+.dsh-unscoped-modal-target { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: var(--dsw-radius-md, 10px); background: var(--dsw-alias-bg-module-platform); }
+.dsh-unscoped-modal-target strong { color: var(--dsw-alias-label-primary); font-size: 13px; font-weight: 500; }
+.dsh-unscoped-modal-target code { color: var(--dsw-alias-label-secondary); font-family: var(--ds-font-family-code); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
 .dsh-unscoped-modal-footer { display: flex; justify-content: flex-end; gap: 8px; padding: 0 24px; }
 `
 
@@ -90,7 +96,7 @@ export function UnscopedTag({ tone, children }: { tone: string; children: ReactN
 }
 
 export function WarningTriangleIcon() {
-  return <span style={{ color: 'var(--dsw-alias-state-warn-primary)' }} aria-hidden="true">⚠</span>
+  return <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" style={{ flex: 'none', color: 'var(--dsw-alias-state-warn-primary)' }}><path d="M9 2.1 16.2 15H1.8L9 2.1Z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" /><path d="M9 6.2v4.4M9 13.1v.1" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
 }
 
 export function CircleDetachSvg() {
@@ -174,10 +180,11 @@ export function UnscopedModal({ open = true, onClose, title, description, childr
     previous.current = document.activeElement as HTMLElement
     const key = (event: KeyboardEvent) => { if (event.key === 'Escape' && !busy) { event.preventDefault(); onClose?.() } }
     document.addEventListener('keydown', key, true)
-    return () => { document.removeEventListener('keydown', key, true); previous.current?.focus() }
+    const focusTimer = setTimeout(() => document.querySelector<HTMLElement>('[data-modal-autofocus]')?.focus() ?? document.querySelector<HTMLElement>('.dsh-unscoped-modal-card')?.focus(), 0)
+    return () => { clearTimeout(focusTimer); document.removeEventListener('keydown', key, true); previous.current?.focus() }
   }, [open, busy, onClose])
   if (!open || typeof document === 'undefined') return null
-  return createPortal(<div className="dsh-unscoped-modal-mask" role="dialog" aria-modal="true" data-testid={testId} onClick={(event) => !busy && event.target === event.currentTarget && onClose?.()}><div className="dsh-unscoped-modal-card"><header className="dsh-unscoped-modal-header">{tone === 'warning' && <WarningTriangleIcon />}<h2>{title}</h2><button type="button" aria-label={closeLabel} disabled={busy} onClick={onClose}>×</button></header><div className="dsh-unscoped-modal-body">{description && <p>{description}</p>}{children}</div>{footer ?? <div className="dsh-unscoped-modal-footer"><UnscopedButton onClick={onClose}>{closeLabel}</UnscopedButton></div>}</div></div>, document.body)
+  return createPortal(<div className="dsh-unscoped-modal-mask" role="dialog" aria-modal="true" data-testid={testId} onClick={(event) => !busy && event.target === event.currentTarget && onClose?.()}><div className="dsh-unscoped-modal-card" tabIndex={-1}><header className="dsh-unscoped-modal-header">{tone === 'warning' && <WarningTriangleIcon />}<h2>{title}</h2><button className="dsh-unscoped-modal-close" type="button" aria-label={closeLabel} disabled={busy} onClick={onClose}><CloseIcon /></button></header><div className="dsh-unscoped-modal-body">{description && <p>{description}</p>}{children}</div>{footer ?? <div className="dsh-unscoped-modal-footer"><UnscopedButton onClick={onClose}>{closeLabel}</UnscopedButton></div>}</div></div>, document.body)
 }
 
 export function FolderIcon() {
