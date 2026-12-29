@@ -31,6 +31,8 @@ type Catalog = {
   headers: Map<string, Header>
   live: Map<string, any>
   archived: Set<string>
+  rootsWithLiveChildren: Set<string>
+  aliasTargets: Set<string>
   byDir: Map<string, Header[]>
 }
 
@@ -82,20 +84,34 @@ async function collectCatalog(ctx: Context, root: Root, excluded = new Set<strin
   for (const id of excluded) headers.delete(id)
 
   const roots = [root.rootDir, root.rawRootDir]
+  const rootsWithLiveChildren = new Set<string>()
+  const aliasTargets = new Set<string>()
+  const canonicalNames = new Map<string, string | undefined>()
   for (const header of headers.values()) {
-    if (!header.cwd || !path.isAbsolute(header.cwd)) continue
-    let name = findManagedChildDirName(header.cwd, roots)
-    if (!name && root.exists) {
-      const canonical = await realpath(header.cwd).catch(() => undefined)
-      name = findManagedChildDirName(canonical, roots)
+    // DSH deletes side and subagent descendants together with their root,
+    // even when they run outside the root session's working directory.
+    if (isChild(header) && (live.has(header.id) || liveSession(ctx, header.id))) {
+      const ancestor = rootAncestor(header, headers)
+      if (ancestor) rootsWithLiveChildren.add(ancestor.id)
     }
+    if (!header.cwd || !path.isAbsolute(header.cwd)) continue
+    const lexical = findManagedChildDirName(header.cwd, roots)
+    if (root.exists && !canonicalNames.has(header.cwd)) {
+      const canonical = await realpath(header.cwd).catch(() => undefined)
+      canonicalNames.set(header.cwd, findManagedChildDirName(canonical, roots))
+    }
+    const resolved = canonicalNames.get(header.cwd)
+    // A symlink or alternate case inside the root can point at a different
+    // entry. Protect the destination without treating it as the alias owner.
+    if (lexical && resolved && lexical !== resolved) aliasTargets.add(resolved)
+    const name = lexical ?? resolved
     if (!name) continue
     const group = byDir.get(name) ?? []
     group.push(header)
     byDir.set(name, group)
   }
   const archived = new Set<string>(getService(ctx, 'workspaceRegistry')?.archivedSessionIds ?? [])
-  return { headers, live, archived, byDir }
+  return { headers, live, archived, rootsWithLiveChildren, aliasTargets, byDir }
 }
 
 async function isSessionPositivelyBlank(ctx: Context, header: Header, listedSession?: any): Promise<boolean> {
@@ -142,13 +158,13 @@ function isChild(header: Header): boolean {
   return header.origin === 'subagent' || header.origin === 'side'
 }
 
-function rootAncestor(header: Header, catalog: Catalog): Header | undefined {
+function rootAncestor(header: Header, headers: Map<string, Header>): Header | undefined {
   const seen = new Set<string>()
   let current: Header | undefined = header
   while (current && isChild(current)) {
     if (seen.has(current.id) || !current.parentSession) return undefined
     seen.add(current.id)
-    current = catalog.headers.get(current.parentSession)
+    current = headers.get(current.parentSession)
   }
   return current
 }
@@ -159,12 +175,14 @@ function timestamp(value: number | string | undefined, fallback: number): number
 }
 
 async function classify(ctx: Context, catalog: Catalog, name: string, now: number) {
+  if (catalog.aliasTargets.has(name)) return undefined
   const archived: ResidualLinkedSession[] = []
   const abandoned: ResidualLinkedSession[] = []
   for (const header of catalog.byDir.get(name) ?? []) {
     const { id } = header
+    if (catalog.rootsWithLiveChildren.has(id)) return undefined
     if (isChild(header)) {
-      const ancestor = rootAncestor(header, catalog)
+      const ancestor = rootAncestor(header, catalog.headers)
       if (catalog.live.has(id) || liveSession(ctx, id) || (ancestor && !catalog.archived.has(ancestor.id))) {
         return undefined
       }
@@ -183,6 +201,26 @@ async function classify(ctx: Context, catalog: Catalog, name: string, now: numbe
   }
   const kind = archived.length ? 'archived' : abandoned.length ? 'abandoned-blank' : 'orphan'
   return { kind, sessions: [...archived, ...abandoned] } as const
+}
+
+function sessionDetails(ctx: Context, catalog: Catalog, linked: ResidualLinkedSession): ResidualLinkedSession {
+  const projections = getService(ctx, 'sessionProjections')
+  const session = catalog.live.get(linked.sessionId)
+  const keys = ['title', 'sessionListMetadata']
+  let values
+  try {
+    values = session
+      ? projections?.getProjections?.(session, keys)?.values
+      : projections?.getProjectionsFromCache?.(catalog.headers.get(linked.sessionId), keys)?.values
+  } catch {
+    // Display metadata is optional and independent of the completed blank proof.
+    return linked
+  }
+  return {
+    ...linked,
+    title: typeof values?.title === 'string' ? values.title : linked.title,
+    updatedAt: Math.max(linked.updatedAt, values?.sessionListMetadata?.lastPromptAt ?? 0),
+  }
 }
 
 async function measure(directory: string) {
@@ -237,7 +275,8 @@ export async function executeStatusQuery(
       else summary.orphanDirCount++
       const size = await measure(dir)
       summary.reclaimableBytes += size.bytes
-      items.push({ dirName: entry.name, path: dir, ...residual, ...size, mtimeMs: st.mtimeMs })
+      const sessions = residual.sessions.map(item => sessionDetails(ctx, catalog, item))
+      items.push({ dirName: entry.name, path: dir, kind: residual.kind, sessions, ...size, mtimeMs: st.mtimeMs })
     }
     items.sort((a, b) => b.mtimeMs - a.mtimeMs)
   }
@@ -278,7 +317,8 @@ async function removeDirectory(root: Root, name: string, original: Awaited<Retur
 async function directDirectoryName(root: Root, cwd: string | undefined) {
   if (!cwd || !path.isAbsolute(cwd) || cwd.split(/[/\\]/).some(part => part === '..' || part === '.')) return
   const roots = [root.rootDir, root.rawRootDir]
-  const candidate = path.normalize(cwd).replace(/[/\\]+$/, '')
+  const candidate = path.resolve(cwd)
+  if (!isValidManagedDirName(path.basename(candidate))) return
   const st = await statIfPresent(candidate)
   if (st && (!st.isDirectory() || st.isSymbolicLink())) return
   if (isDirectChildOfUnscopedRoot(cwd, roots)) return path.basename(candidate)
@@ -321,7 +361,7 @@ export async function executeDeleteSession(
     return failure(conflict ? 409 : 500, 'delete-session-failed', message)
   }
   const remaining = await collectCatalog(ctx, root, new Set(deletedSessionIds))
-  const shared = remaining.byDir.has(name)
+  const shared = remaining.byDir.has(name) || remaining.aliasTargets.has(name)
   const body: DeleteSessionResponse = {
     ok: true, deletedSessionIds,
     directoryRemoved: !shared && await removeDirectory(root, name, original),
@@ -343,7 +383,7 @@ export async function executeCleanupDirs(
   const skippedActiveDirs: string[] = []
   const failures: { dirName: string; message: string }[] = []
   if (root.exists) {
-    for (const dirName of new Set<string>(raw.dirNames)) {
+    directories: for (const dirName of new Set<string>(raw.dirNames)) {
       try {
         const original = await checkedDirectory(root, dirName)
         const catalog = await collectCatalog(ctx, root, deleted)
@@ -352,14 +392,30 @@ export async function executeCleanupDirs(
           skippedActiveDirs.push(dirName)
           continue
         }
-        for (const { sessionId } of residual.sessions) {
+        for (const [index, { sessionId }] of residual.sessions.entries()) {
           if (deleted.has(sessionId)) continue
-          const ids = await getService(ctx, 'workspaceRegistry').deleteSession(sessionId)
+          if (index > 0) {
+            // A sibling can be unarchived or receive its first turn while DSH
+            // is stopping the previous session and reserving its write locks.
+            const current = await collectCatalog(ctx, root, deleted)
+            const latest = await classify(ctx, current, dirName, options.nowMs ?? Date.now())
+            if (!latest?.sessions.some(item => item.sessionId === sessionId)) {
+              skippedActiveDirs.push(dirName)
+              continue directories
+            }
+          }
+          const registry = getService(ctx, 'workspaceRegistry')
+          // A cold sibling's observation can yield after the archive snapshot.
+          if (catalog.archived.has(sessionId) && !new Set(registry.archivedSessionIds).has(sessionId)) {
+            skippedActiveDirs.push(dirName)
+            continue directories
+          }
+          const ids = await registry.deleteSession(sessionId)
           for (const id of ids) deleted.add(id)
         }
         if (!original) continue
         const remaining = await collectCatalog(ctx, root, deleted)
-        if (remaining.byDir.has(dirName)) {
+        if (remaining.byDir.has(dirName) || remaining.aliasTargets.has(dirName)) {
           skippedActiveDirs.push(dirName)
           continue
         }

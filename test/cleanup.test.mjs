@@ -98,7 +98,9 @@ test('status separates active, mixed archived, proven blank and orphan with non-
   f.add('root', '/outside')
   f.add('side', '/outside', { origin: 'side', parentSession: 'root' })
   f.add('sub', f.dir('nested/subdir'), { origin: 'subagent', parentSession: 'side' })
-  f.live.set('running', { header: { id: 'running', cwd: f.dir('live-sub'), origin: 'side', parentSession: 'a' } })
+  f.add('other-archived', '/outside')
+  f.archivedSessionIds.add('other-archived')
+  f.live.set('running', { header: { id: 'running', cwd: f.dir('live-sub'), origin: 'side', parentSession: 'other-archived' } })
   fs.writeFileSync(path.join(f.dir('orphan/sub'), 'file'), 'hello')
   fs.symlinkSync(f.tmp, path.join(shared, 'do-not-follow'))
   fs.utimesSync(shared, 1, 1)
@@ -222,4 +224,117 @@ test('root symlinks fail closed for status and cleanup', async t => {
   fs.symlinkSync(f.tmp, f.root)
   await assert.rejects(f.status(), /root/i)
   await assert.rejects(f.cleanup(['x']), /root/i)
+})
+
+test('cleanup rechecks siblings after each deletion when archive or blank state changes', async t => {
+  for (const change of ['unarchive', 'turn']) {
+    const f = fixture(t)
+    const cwd = f.dir('shared')
+    f.add('first', cwd)
+    f.archivedSessionIds.add('first')
+    const next = f.add('next', cwd, { blank: change === 'turn' })
+    if (change === 'unarchive') f.archivedSessionIds.add('next')
+    const remove = f.services.workspaceRegistry.deleteSession
+    f.services.workspaceRegistry.deleteSession = async id => {
+      const ids = await remove(id)
+      f.archivedSessionIds.delete('next')
+      next.blank = false
+      return ids
+    }
+    const { body } = await f.cleanup(['shared'])
+    assert.deepEqual(body.deletedSessionIds, ['first'])
+    assert.deepEqual(body.skippedActiveDirs, ['shared'])
+    assert.ok(fs.existsSync(cwd))
+  }
+})
+
+test('cleanup protects archived roots from cascading deletion of live descendants in other directories', async t => {
+  const f = fixture(t)
+  const cwd = f.dir('parent')
+  f.add('root', cwd)
+  f.archivedSessionIds.add('root')
+  f.add('child', '/elsewhere', { origin: 'subagent', parentSession: 'root' })
+  f.live.set('side', { header: { id: 'side', cwd: f.dir('side'), origin: 'side', parentSession: 'child' } })
+  assert.equal((await f.status()).body.summary.activeDirCount, 2)
+  assert.deepEqual((await f.cleanup(['parent'])).body.skippedActiveDirs, ['parent'])
+  assert.deepEqual(f.deleted, [])
+  assert.ok(fs.existsSync(cwd))
+})
+
+test('POSIX trailing backslashes cannot redirect session deletion to a different directory', { skip: path.sep !== '/' }, async t => {
+  const f = fixture(t)
+  const real = f.dir('real')
+  f.add('invalid', real + '\\')
+  assert.equal((await f.remove('invalid')).body.code, 'not-unscoped-session')
+  assert.deepEqual(f.deleted, [])
+  assert.ok(fs.existsSync(real))
+})
+
+test('alternate spellings and symlink aliases of an active cwd cannot make its real directory an orphan', async t => {
+  const f = fixture(t)
+  const cwd = f.dir('actual')
+  const alias = path.join(f.root, 'alias')
+  fs.symlinkSync(cwd, alias)
+  f.add('active', alias, { blank: false })
+  assert.equal((await f.status()).body.summary.activeDirCount, 1)
+  assert.deepEqual((await f.cleanup(['actual'])).body.skippedActiveDirs, ['actual'])
+  assert.ok(fs.existsSync(cwd))
+  if (fs.existsSync(cwd.toUpperCase())) {
+    f.stored.clear()
+    f.add('case', path.join(f.root, 'ACTUAL'), { blank: false })
+    assert.deepEqual((await f.cleanup(['actual'])).body.skippedActiveDirs, ['actual'])
+    assert.ok(fs.existsSync(cwd))
+  }
+})
+
+test('status limits recursive stats to ten thousand entries per residual directory', async t => {
+  const f = fixture(t)
+  const dir = f.dir('large')
+  const first = path.join(dir, 'first')
+  fs.writeFileSync(first, 'x')
+  for (let i = 0; i < 10_000; i++) fs.linkSync(first, path.join(dir, String(i)))
+  const [item] = (await f.status()).body.items
+  assert.equal(item.fileCount, 10_000)
+  assert.equal(item.truncated, true)
+  assert.equal(item.bytes, 10_000)
+})
+
+test('linked session titles and activity timestamps come from DSH live and cold projections', async t => {
+  const f = fixture(t)
+  const cwd = f.dir('archived')
+  f.add('cold', cwd)
+  f.live.set('live', { header: { id: 'live', cwd, createdAt: f.nowMs - 100 } })
+  f.archivedSessionIds.add('cold')
+  f.archivedSessionIds.add('live')
+  f.services.sessionProjections = {
+    getProjectionsFromCache: () => ({ values: { title: 'Saved', sessionListMetadata: { lastPromptAt: f.nowMs - 50 } } }),
+    getProjections: () => ({ values: { title: 'Open', sessionListMetadata: { lastPromptAt: f.nowMs } } }),
+  }
+  assert.deepEqual((await f.status()).body.items[0].sessions, [
+    { sessionId: 'cold', title: 'Saved', updatedAt: f.nowMs - 50 },
+    { sessionId: 'live', title: 'Open', updatedAt: f.nowMs },
+  ])
+})
+
+test('projection errors do not hide a residual proven by a complete observation', async t => {
+  const f = fixture(t)
+  f.add('empty', f.dir('empty'))
+  f.services.sessionProjections.getProjectionsFromCache = () => { throw Error('projection unavailable') }
+  f.services.sessionQuery.observeSession = async () => ({ events: [] })
+  assert.equal((await f.status()).body.items[0].sessions[0].title, 'empty')
+})
+
+test('archive changes during cold observation protect the directory before the first deletion', async t => {
+  const f = fixture(t)
+  const cwd = f.dir('shared')
+  f.add('a', cwd)
+  f.archivedSessionIds.add('a')
+  f.add('b', cwd)
+  f.services.sessionQuery.observeSession = async () => {
+    f.archivedSessionIds.delete('a')
+    return { events: [] }
+  }
+  assert.deepEqual((await f.cleanup(['shared'])).body.skippedActiveDirs, ['shared'])
+  assert.deepEqual(f.deleted, [])
+  assert.ok(fs.existsSync(cwd))
 })

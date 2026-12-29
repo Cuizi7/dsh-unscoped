@@ -605,3 +605,47 @@ test('activation without workspace or carrier notifies without materializing', a
   assert.equal(env.fetchCalls.length, 0)
   ctrl.dispose()
 })
+
+for (const outcome of ['success', 'failure']) {
+  test('leaving during target prompt defers cleanup until ' + outcome + ' without reopening the target', async () => {
+    const { env, ctrl, carrier } = await pendingDraft()
+    const target = env.makeClientSession('target')
+    const pending = Promise.withResolvers()
+    target.prompt = () => pending.promise
+    let accepted = 0
+    const sub = carrier.beginSubmission({ text: 'keep', onAccept: () => accepted++ })
+    const send = carrier.prompt([], 'queue', undefined, sub.requestId)
+    await new Promise(setImmediate)
+    if (outcome === 'success') env.uiWorkspace.startSession('ws-2')
+    else ctrl.dispose()
+    assert.equal(env.fetchCalls.length, 1)
+    pending.resolve({ ok: outcome === 'success' })
+    if (outcome === 'success') {
+      assert.equal((await send).ok, true)
+      assert.equal(accepted, 1)
+      assert.equal(env.fetchCalls.length, 1)
+    } else {
+      await assert.rejects(send, /Failed to send message/)
+      assert.equal(accepted, 0)
+      assert.deepEqual(env.fetchCalls[1].body, { sessionId: 'target', onlyIfBlank: true })
+    }
+    assert.equal(carrier.activeEchoes.get(sub.requestId).abandoned, true)
+    assert.deepEqual(env.openedSessions, [])
+    ctrl.dispose()
+  })
+}
+
+test('failure reconciles a carrier change received while waiting for catalog sync', async () => {
+  const { env, ctrl, carrier, original } = await pendingDraft()
+  env.makeClientSession('carrier-2')
+  const abort = new AbortController()
+  const send = carrier.prompt([], 'queue', abort.signal)
+  await new Promise(setImmediate)
+  ctrl.syncActiveSession('carrier-2')
+  abort.abort()
+  await assert.rejects(send, /abort/i)
+  assert.equal(ctrl.getSnapshot().carrierSessionId, 'carrier-2')
+  assert.equal(carrier.prompt, original.prompt)
+  assert.deepEqual(env.fetchCalls[1].body, { sessionId: 'target', onlyIfBlank: true })
+  ctrl.dispose()
+})

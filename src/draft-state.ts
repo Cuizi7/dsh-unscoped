@@ -157,6 +157,8 @@ export class UnscopedDraftController {
     readonly cwd: string
   }
   private materializeAbort?: AbortController
+  private promptingTarget = false
+  private deferredActiveSessionId?: string
   private inFlightMaterialize = false
   private disposed = false
 
@@ -200,7 +202,11 @@ export class UnscopedDraftController {
   syncActiveSession(sessionId: string | undefined): void {
     if (this.disposed) return
     this.activeSessionId = sessionId
-    if (!sessionId || this.inFlightMaterialize) return
+    if (this.inFlightMaterialize) {
+      this.deferredActiveSessionId = sessionId
+      return
+    }
+    if (!sessionId) return
 
     if (!this.isSessionBlank(sessionId)) {
       this.pendingInheritUnscoped = false
@@ -311,7 +317,9 @@ export class UnscopedDraftController {
 
   private leaveUnscoped(): void {
     this.materializeAbort?.abort()
-    this.abandonPendingMaterialized()
+    // An in-flight target may still accept the first turn. Wait for its result
+    // before deciding whether the blank target can be reclaimed.
+    if (!this.promptingTarget) this.abandonPendingMaterialized()
     for (const session of this.patchedSessions.keys()) this.unpatchSession(session)
     this.capturedBaseline = undefined
     this.updateSnapshot({ unscopedActive: false, materializing: false, carrierSessionId: undefined })
@@ -539,9 +547,14 @@ export class UnscopedDraftController {
 
         let switched = false
         const commitSwitchAndClearSource = () => {
-          if (switched || cancellation.signal.aborted) return
+          if (switched) return
           switched = true
           this.pendingMaterialized = undefined
+          if (cancellation.signal.aborted) {
+            recorded?.handle.abandon()
+            recorded?.input.onAccept?.()
+            return
+          }
           this.unpatchSession(session)
           if (baseline && !sameBaseline(captureSessionBaseline(session), baseline)) {
             void this.postMaterialize({
@@ -574,6 +587,7 @@ export class UnscopedDraftController {
           })
         }
 
+        this.promptingTarget = true
         const result = await targetSession.prompt(rewrittenContent, mode, signal, targetSub?.requestId)
         if (!result?.ok) {
           throw new Error(result?.error?.message || result?.error?.code || 'Failed to send message')
@@ -586,9 +600,14 @@ export class UnscopedDraftController {
         this.updateSnapshot({ ...this.snapshot, materializing: false })
         throw new Error(err instanceof Error ? err.message : String(err))
       } finally {
+        this.promptingTarget = false
         this.materializeAbort = undefined
         this.inFlightMaterialize = false
+        if (cancellation.signal.aborted) this.abandonPendingMaterialized()
+        const deferred = this.deferredActiveSessionId
+        this.deferredActiveSessionId = undefined
         retainedRef?.release()
+        if (deferred && this.snapshot.unscopedActive) this.syncActiveSession(deferred)
       }
     }
   }
