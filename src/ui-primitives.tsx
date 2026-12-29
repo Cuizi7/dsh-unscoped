@@ -8,7 +8,7 @@ export const UNSCOPED_STYLES_CSS = `
 [data-dsh-unscoped-active="true"] > span:not([id$="-mark"]) { font-size: 0 !important; line-height: 0 !important; }
 [data-dsh-unscoped-active="true"] > span:not([id$="-mark"])::after { content: attr(data-dsh-unscoped-label); font-size: 13px; line-height: 20px; }
 [data-row-key="workspace:"][data-dsh-unscoped-menu-open] { background-color: var(--dsw-alias-interactive-bg-hover); }
-[data-row-key="workspace:"][data-dsh-unscoped-menu-open] > span:last-child { display: inline-flex !important; }
+[data-row-key="workspace:"]:hover > span:last-child, [data-row-key="workspace:"]:focus-within > span:last-child, [data-row-key="workspace:"][data-dsh-unscoped-menu-open] > span:last-child { display: inline-flex !important; }
 .dsh-unscoped-menu { position: fixed; z-index: 1100; min-width: 228px; max-width: min(340px, calc(100vw - 24px)); padding: 4px; border-radius: var(--dsw-radius-lg, 12px); background: var(--dsw-alias-bg-base); box-shadow: var(--dsw-elevation-prominent); isolation: isolate; color: var(--dsw-alias-label-primary); }
 .dsh-unscoped-menu::before { content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--dsw-menu-surface-fill, transparent); backdrop-filter: var(--dsw-menu-backdrop-filter, blur(16px)); pointer-events: none; }
 .dsh-unscoped-list { display: flex; flex-direction: column; overflow-y: auto; max-height: 204px; }

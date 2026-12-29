@@ -363,6 +363,7 @@ export default async function check({ page, context, baseUrl, dshHome }) {
   }
   await setTheme(page, 'light')
   await deleteDialog.locator('[data-modal-autofocus]').click()
+  await deleteDialog.waitFor({ state: 'detached', timeout: 10_000 })
   await session1Row.waitFor({ state: 'detached', timeout: 10_000 })
   assert.equal(fs.existsSync(createdCwd), false)
   await heroChip.waitFor({ state: 'visible', timeout: 8_000 })
@@ -372,9 +373,9 @@ export default async function check({ page, context, baseUrl, dshHome }) {
   await heroChip.click()
   await page.getByTestId('dsh-unscoped-menu-item').click()
   await editorAfterDelete.click()
+  const dirsBeforeSecond = new Set(fs.existsSync(unscopedRoot) ? fs.readdirSync(unscopedRoot) : [])
   await page.keyboard.type('hello unscoped archive')
   await page.keyboard.press('Enter')
-  const dirsBeforeSecond = new Set(fs.existsSync(unscopedRoot) ? fs.readdirSync(unscopedRoot) : [])
   await page.waitForFunction((previousId) => {
     const current = document.querySelector('[data-conversation-session]')?.getAttribute('data-conversation-session')
     return Boolean(current && current !== previousId)

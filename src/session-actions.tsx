@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { LOCALE_NS } from './locales.js'
 import {
   UnscopedButton,
@@ -48,6 +48,7 @@ export function SessionDeleteConfirmDialog({ ctx, statusStore, t }: any) {
   const sessionId = snapshot.deleteRequest?.sessionId
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const frozenTarget = useRef<{ sessionId: string; title: string; cwd: string; shared: boolean } | null>(null)
   useSyncExternalStore(
     (listener) => ctx.sessions.list.subscribe?.(listener) ?? (() => {}),
     () => ctx.sessions.list.getSnapshot(),
@@ -57,14 +58,24 @@ export function SessionDeleteConfirmDialog({ ctx, statusStore, t }: any) {
     setError(null)
     setDeleting(false)
   }, [sessionId])
+  if (!sessionId) frozenTarget.current = null
   if (!sessionId) return null
-  const row = ctx.sessions.list.getSnapshot().byId[sessionId] ?? {}
-  const shared = statusStore.countSharingSessions(sessionId) > 0
+  const row = ctx.sessions.list.getSnapshot().byId[sessionId]
+  if (row) {
+    frozenTarget.current = {
+      sessionId,
+      title: row.title || row.displayTitle || t('session.untitled'),
+      cwd: statusStore.resolveSessionCwd(sessionId) ?? '',
+      shared: statusStore.countSharingSessions(sessionId) > 0,
+    }
+  }
+  const target = frozenTarget.current
+  const shared = row ? statusStore.countSharingSessions(sessionId) > 0 : target?.shared ?? false
   const confirm = async () => {
     setDeleting(true)
     setError(null)
     try {
-      const wasMainView = (row.retainedBy?.mainView ?? 0) > 0
+      const wasMainView = (row?.retainedBy?.mainView ?? 0) > 0
       await statusStore.deleteSession(sessionId)
       statusStore.closeDeleteSession()
       if (wasMainView) ctx.uiWorkspace.startSession()
@@ -100,8 +111,8 @@ export function SessionDeleteConfirmDialog({ ctx, statusStore, t }: any) {
       }
     >
       <div className="dsh-unscoped-modal-target">
-        <strong>{row.title || row.displayTitle || t('session.untitled')}</strong>
-        <code>{abbreviateHome(statusStore.resolveSessionCwd(sessionId) ?? '')}</code>
+        <strong>{target?.title ?? t('session.untitled')}</strong>
+        <code>{abbreviateHome(target?.cwd ?? '')}</code>
       </div>
       <p>{shared ? t('session.deleteConfirmShared') : t('session.deleteConfirmExclusive')}</p>
       {error && <p role="alert">{error}</p>}
