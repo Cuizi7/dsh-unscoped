@@ -223,7 +223,23 @@ test('delete-session invokes Cordis agentLoop.lifecycle disposer rather than awa
     list: () => attached ? [agent] : [],
     get: (id) => id === 'cordis-live' && attached ? agent : undefined,
   }
-  f.services.sessionController = { ctx: { fiber: { _disposables: [lifecycle] } } }
+  const realOwnerCtx = { fiber: { _disposables: [lifecycle] } }
+  const realSessionController = { ctx: realOwnerCtx }
+  f.services.sessionController = new Proxy(realSessionController, {
+    get(target, property, receiver) {
+      if (property === Symbol.for('cordis.original')) return target
+      if (property === 'ctx') return f.ctx
+      return Reflect.get(target, property, receiver)
+    },
+  })
+  const realAgentLoop = { ctx: realOwnerCtx, runtime: { ctx: realOwnerCtx } }
+  f.services.agentLoop = new Proxy(realAgentLoop, {
+    get(target, property, receiver) {
+      if (property === Symbol.for('cordis.original')) return target
+      if (property === 'ctx') return f.ctx
+      return Reflect.get(target, property, receiver)
+    },
+  })
   f.services.workspaceRegistry.deleteSession = async id => {
     assert.equal(closed, true)
     f.stored.delete(id)

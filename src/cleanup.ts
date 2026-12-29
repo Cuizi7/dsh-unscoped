@@ -201,6 +201,12 @@ function rootAncestor(header: Header, headers: Map<string, Header>): Header | un
 }
 
 const CORDIS_EFFECT_SYMBOL = Symbol.for('cordis.effect')
+const CORDIS_ORIGINAL_SYMBOL = Symbol.for('cordis.original')
+const CORDIS_ROOT_SYMBOL = Symbol.for('cordis.root')
+
+function unwrapCordis<T>(value: T): any {
+  return (value as any)?.[CORDIS_ORIGINAL_SYMBOL] ?? value
+}
 
 function findEffectWrapper(fiber: any, label: string): (() => unknown) | undefined {
   if (!fiber?._disposables) return undefined
@@ -217,9 +223,17 @@ function findEffectWrapper(fiber: any, label: string): (() => unknown) | undefin
 async function disposeLiveAgentByEffect(ctx: Context, memberId: string): Promise<boolean> {
   const fibers: any[] = []
   const addFiber = (fiber: any) => { if (fiber && !fibers.includes(fiber)) fibers.push(fiber) }
-  addFiber(getService(ctx, 'sessionController')?.ctx?.fiber)
-  addFiber(getService(ctx, 'agentLoop')?.ctx?.fiber)
-  try { addFiber(ctx?.fiber?.parent?.fiber) } catch { /* optional context chain */ }
+  const sessionController = getService(ctx, 'sessionController')
+  const agentLoop = getService(ctx, 'agentLoop')
+  addFiber(unwrapCordis(sessionController)?.ctx?.fiber)
+  addFiber(unwrapCordis(agentLoop)?.ctx?.fiber)
+  addFiber(unwrapCordis(agentLoop)?.runtime?.ctx?.fiber)
+  try { for (const runtime of ctx?.registry?.values?.() ?? []) for (const fiber of runtime?.fibers ?? []) addFiber(fiber) } catch { /* optional registry */ }
+  try { addFiber((ctx as any)?.[CORDIS_ROOT_SYMBOL]?.fiber) } catch { /* optional root */ }
+  try { addFiber(ctx?.fiber) } catch { /* optional context fiber */ }
+  try { addFiber(ctx?.fiber?.parent?.fiber) } catch { /* optional parent fiber */ }
+  try { addFiber(sessionController?.ctx?.fiber) } catch { /* optional context chain */ }
+  try { addFiber(agentLoop?.ctx?.fiber) } catch { /* optional context chain */ }
 
   const lifecycleLabel = `agentLoop.lifecycle(${memberId})`
   const scopeLabel = `agentLoop.scope(${memberId})`
