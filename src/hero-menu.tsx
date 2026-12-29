@@ -11,6 +11,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import type { UnscopedDraftController } from './draft-state.js'
+import { UnscopedMenu, UnscopedModal, UnscopedButton } from './ui-primitives.js'
 
 const DEFAULT_WORKSPACE_DIRECTORY = 'default-workspace'
 const VISIBLE_WORKSPACE_ROWS = 6
@@ -35,9 +36,12 @@ export interface HeroWorkspaceSlotProps {
   readonly renderFactorySlot: (
     name: string,
     input: Record<string, unknown>,
+    options?: Record<string, unknown>,
   ) => React.ReactNode
   readonly t: (key: string) => string
   readonly controller: UnscopedDraftController
+  readonly createWorkspace?: (input: { path: string }) => Promise<{ workspaceId: string }>
+  readonly useDirectoryFlowAvailable?: boolean
 }
 
 function workspaceDisplayTitle(title: string, localizedDefault: string): string {
@@ -391,7 +395,7 @@ export function HeroUnscopedWorkspaceSlot({
   useWorkspaces,
   renderFactorySlot,
   t,
-  controller,
+  controller, createWorkspace, useDirectoryFlowAvailable = true,
 }: HeroWorkspaceSlotProps) {
   const draftSnap = useSyncExternalStore(
     (cb) => controller.subscribe(cb),
@@ -403,6 +407,8 @@ export function HeroUnscopedWorkspaceSlot({
 
   const [query, setQuery] = useState('')
   const [addFlowOpen, setAddFlowOpen] = useState(false)
+  const [pickingFolder, setPickingFolder] = useState(false)
+  const [folderError, setFolderError] = useState<string | null>(null)
   const [chipPointerHovered, setChipPointerHovered] = useState(false)
   const [chipFocusHovered, setChipFocusHovered] = useState(false)
   const chipHovered = chipPointerHovered || chipFocusHovered
@@ -436,25 +442,6 @@ export function HeroUnscopedWorkspaceSlot({
       setHighlightIdx(-1)
     }
   }, [open, query])
-
-  // Track active conversation sessionId from closest [data-conversation-session]
-  useEffect(() => {
-    const anchor = anchorRef?.current
-    const container = anchor?.closest<HTMLElement>('[data-conversation-session]')
-    const syncNow = () => {
-      const sid =
-        container?.getAttribute('data-conversation-session') ?? undefined
-      controller.syncActiveSession(sid || undefined)
-    }
-    syncNow()
-    if (!container) return
-    const obs = new MutationObserver(syncNow)
-    obs.observe(container, {
-      attributes: true,
-      attributeFilter: ['data-conversation-session'],
-    })
-    return () => obs.disconnect()
-  }, [anchorRef, controller])
 
   // Sync chip visual label purely via CSS data-attributes (preserving React 19's Text fiber node intact!)
   useLayoutEffect(() => {
@@ -718,6 +705,19 @@ export function HeroUnscopedWorkspaceSlot({
     setAddFlowOpen(true)
   }, [onClose])
 
+  const onPicked = useCallback(async (path: string) => {
+    setPickingFolder(true)
+    try {
+      if (!createWorkspace) throw new Error(t('error.noWorkspaceAvailable'))
+      const ws = await createWorkspace({ path })
+      setAddFlowOpen(false)
+      void controller.selectWorkspace(ws.workspaceId, onPick)
+    } catch (error) {
+      setAddFlowOpen(false)
+      setFolderError(error instanceof Error ? error.message : String(error))
+    } finally { setPickingFolder(false) }
+  }, [createWorkspace, controller, onPick, t])
+
   const totalNavigable = filteredWorkspaces.length + 2
 
   const handleMenuKeyDown = useCallback(
@@ -730,7 +730,7 @@ export function HeroUnscopedWorkspaceSlot({
         setHighlightIdx((prev) => (prev <= 0 ? totalNavigable - 1 : prev - 1))
       } else if (
         event.key === 'Enter' &&
-        (event.target === searchInputRef.current || event.target === menuRef.current)
+        true
       ) {
         const idx =
           highlightIdx >= 0 ? highlightIdx : filteredWorkspaces.length > 0 ? 0 : -1
@@ -759,7 +759,6 @@ export function HeroUnscopedWorkspaceSlot({
 
   return (
     <>
-      <style>{MENU_CSS}</style>
       {showDetachControl &&
         detachPos &&
         typeof document !== 'undefined' &&
@@ -803,24 +802,7 @@ export function HeroUnscopedWorkspaceSlot({
           document.body,
         )}
 
-      {open &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            ref={menuRef}
-            role="menu"
-            tabIndex={-1}
-            className="dsh-unscoped-menu"
-            data-testid="dsh-unscoped-menu"
-            style={{
-              left: `${Math.round(menuPos.left)}px`,
-              ...(menuPos.top !== undefined ? { top: `${Math.round(menuPos.top)}px` } : {}),
-              ...(menuPos.bottom !== undefined
-                ? { bottom: `${Math.round(menuPos.bottom)}px` }
-                : {}),
-            }}
-            onKeyDown={handleMenuKeyDown}
-          >
+      <UnscopedMenu anchorRef={anchorRef} open={open} onClose={onClose} menuRef={menuRef} data-testid="dsh-unscoped-menu" onKeyDown={handleMenuKeyDown}>
             {showSearch && (
               <div className="dsh-unscoped-search-wrap">
                 <SearchSvg />
@@ -883,7 +865,7 @@ export function HeroUnscopedWorkspaceSlot({
             </div>
 
             <div className="dsh-unscoped-footer">
-              <button
+              {useDirectoryFlowAvailable && <button
                 type="button"
                 role="menuitem"
                 data-testid="dsh-unscoped-add-workspace"
@@ -900,7 +882,7 @@ export function HeroUnscopedWorkspaceSlot({
                 <span className="dsh-unscoped-item-label">
                   <span className="dsh-unscoped-item-title">{t('menu.addWorkspace')}</span>
                 </span>
-              </button>
+              </button>}
 
               <button
                 type="button"
@@ -927,17 +909,19 @@ export function HeroUnscopedWorkspaceSlot({
                 )}
               </button>
             </div>
-          </div>,
-          document.body,
-        )}
+      </UnscopedMenu>
 
-      {renderFactorySlot('workspace.picker', {
-        open: addFlowOpen,
-        addOnly: true,
-        anchorRef,
-        onPick: handleRealWorkspacePick,
-        onClose: () => setAddFlowOpen(false),
-      })}
+      {useDirectoryFlowAvailable && renderFactorySlot('directory.browser', {
+        open: addFlowOpen, busy: pickingFolder, onPicked, onCancel: () => setAddFlowOpen(false),
+        onError: (msg: string) => { setAddFlowOpen(false); setFolderError(msg) },
+      }, { fallback: null })}
+      <UnscopedModal open={folderError !== null} title={t('folderError.title')} onClose={() => setFolderError(null)}>
+        <p role="alert">{folderError}</p>
+        <div className="dsh-unscoped-modal-footer">
+          <UnscopedButton onClick={() => setFolderError(null)}>{t('common.cancel')}</UnscopedButton>
+          <UnscopedButton variant="primary" onClick={() => { setFolderError(null); setAddFlowOpen(true) }}>{t('folderError.retry')}</UnscopedButton>
+        </div>
+      </UnscopedModal>
     </>
   )
 }

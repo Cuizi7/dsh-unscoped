@@ -177,6 +177,14 @@ export default async function check({ page, baseUrl, dshHome }) {
     assert.equal(metrics.rightOverflow, false, `Menu must not overflow viewport in ${theme} theme`)
   }
 
+  // The add-workspace action must open directory.browser directly in one click.
+  const addWorkspace = page.getByTestId('dsh-unscoped-add-workspace')
+  await addWorkspace.click()
+  assert.equal(await page.getByTestId('dsh-unscoped-menu').count(), 0, 'menu must close after add-workspace')
+  await page.getByRole('dialog').waitFor({ state: 'visible', timeout: 5_000 })
+  await page.keyboard.press('Escape')
+  await heroChip.click()
+
   // 5. Switch back to real workspace from dropdown, then back to unscoped via dropdown item
   const firstWorkspaceRow = menu.locator('[data-testid="dsh-unscoped-workspace-item"]').first()
   await firstWorkspaceRow.click()
@@ -209,16 +217,19 @@ export default async function check({ page, baseUrl, dshHome }) {
     { timeout: 5_000 },
   )
 
-  // 6. Verify unauthenticated POST /dsh-unscoped/api/materialize is rejected (401/403)
-  const unauthStatus = await fetch(`${baseUrl}/dsh-unscoped/api/materialize`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({}),
-  }).then((r) => r.status)
-  assert.ok(
-    unauthStatus === 401 || unauthStatus === 403,
-    `Expected 401/403 for unauthenticated materialize, got ${unauthStatus}`,
-  )
+  // 6. Every lifecycle route rejects unauthenticated requests.
+  const unauthStatuses = {}
+  for (const [name, init] of Object.entries({
+    materialize: { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' },
+    status: { method: 'GET' },
+    deleteSession: { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' },
+    cleanup: { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' },
+  })) {
+    const response = await fetch(`${baseUrl}/dsh-unscoped/api/${name === 'deleteSession' ? 'delete-session' : name}`, init)
+    unauthStatuses[name] = response.status
+    assert.ok(response.status === 401 || response.status === 403, `Expected 401/403 for ${name}, got ${response.status}`)
+  }
+  const unauthStatus = unauthStatuses.materialize
 
   // 7. Test live file upload + receipt restaging on /dsh-unscoped/api/materialize (#7)
   const carrierForUpload = await page

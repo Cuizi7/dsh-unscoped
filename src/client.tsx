@@ -1,73 +1,25 @@
 import { UnscopedDraftController } from './draft-state.js'
 import { HeroUnscopedWorkspaceSlot } from './hero-menu.js'
+import { LOCALE_NS, zh, en } from './locales.js'
+import { UNSCOPED_STYLES_CSS } from './ui-primitives.js'
+import { UnscopedStatusStore } from './status-store.js'
+import { installSessionDeleteAndArchiveHooks } from './session-actions.js'
+import { installUngroupedMenu } from './ungrouped-menu.js'
+import { installSettingsPanel } from './settings-panel.js'
 
-const LOCALE_NS = 'unscoped'
-
-const zh = {
-  'chip.detach': '不使用工作区',
-  'chip.unscopedLabel': '不使用工作区',
-  'menu.search': '搜索工作区',
-  'menu.noResults': '无匹配工作区',
-  'menu.addWorkspace': '添加工作区…',
-  'menu.dontUseWorkspace': '不使用工作区',
-  'menu.defaultWorkspace': '默认工作区',
-  'error.materializeFailed': '创建无工作区会话目录失败',
-}
-
-const en = {
-  'chip.detach': "Don't work in a workspace",
-  'chip.unscopedLabel': 'No workspace',
-  'menu.search': 'Search workspaces',
-  'menu.noResults': 'No matching workspaces',
-  'menu.addWorkspace': 'Add workspace…',
-  'menu.dontUseWorkspace': "Don't work in a workspace",
-  'menu.defaultWorkspace': 'Default workspace',
-  'error.materializeFailed': 'Failed to create unscoped session directory',
-}
-
-export const inject = ['slots', 'locale', 'sessions', 'workspaces', 'uiWorkspace']
+export const inject = ['slots', 'locale', 'sessions', 'workspaces', 'uiWorkspace', 'contextMenus']
 
 export function apply(ctx: Record<string, any>): void {
-  const controller = new UnscopedDraftController({
-    sessions: ctx.sessions,
-    workspaces: ctx.workspaces,
-    uiWorkspace: ctx.uiWorkspace,
-  })
-
+  const controller = new UnscopedDraftController({ sessions: ctx.sessions, workspaces: ctx.workspaces, uiWorkspace: ctx.uiWorkspace })
+  const statusStore = new UnscopedStatusStore(ctx.sessions)
   ctx.effect(() => () => controller.dispose(), 'dsh-unscoped: draft controller')
-  ctx.effect(() => {
-    if (typeof document === 'undefined') return () => {}
-    const syncMainConversation = () => {
-      const el = document.querySelector<HTMLElement>(
-        '[data-conversation-content][data-conversation-variant="main"][data-conversation-session], [data-conversation-content][data-conversation-session]',
-      )
-      const sid = el?.getAttribute('data-conversation-session') ?? undefined
-      controller.syncActiveSession(sid || undefined)
-    }
-    syncMainConversation()
-    const observer = new MutationObserver(syncMainConversation)
-    observer.observe(document.body, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      attributeFilter: ['data-conversation-session'],
-    })
-    return () => observer.disconnect()
-  }, 'dsh-unscoped: active session observer')
-  ctx.effect(
-    () => ctx.locale.register(LOCALE_NS, { zh, en }),
-    'dsh-unscoped: locale dictionaries',
-  )
-
-  ctx.slots.inject('conversation.hero.workspace', () =>
-    ctx.slots.register(
-      {
-        name: 'conversation.hero.workspace',
-        priority: -10,
-        locale: LOCALE_NS,
-        inject: () => ({ controller }),
-      },
-      HeroUnscopedWorkspaceSlot,
-    ),
-  )
+  ctx.effect(() => { if (typeof document === 'undefined') return () => {}; const style = document.createElement('style'); style.dataset.dshUnscopedStyles = 'true'; style.textContent = UNSCOPED_STYLES_CSS; document.head.appendChild(style); return () => style.remove() }, 'dsh-unscoped: styles')
+  ctx.effect(() => { const sync = () => { const row = Object.values(ctx.sessions.list.getSnapshot().byId).find((r: any) => (r?.retainedBy?.mainView ?? 0) > 0) as any; controller.syncActiveSession(row?.id ?? row?.sessionId) }; sync(); const off = ctx.sessions.list.subscribe?.(sync); return () => off?.() }, 'dsh-unscoped: active session')
+  ctx.effect(() => ctx.locale.register(LOCALE_NS, { zh, en }), 'dsh-unscoped: locale dictionaries')
+  void statusStore.refreshMeta().catch(() => {})
+  ctx.on?.('connection/reset', () => { void statusStore.refreshMeta().catch(() => {}) })
+  ctx.slots.inject('conversation.hero.workspace', () => ctx.slots.register({ name: 'conversation.hero.workspace', priority: -10, locale: LOCALE_NS, inject: () => ({ controller, createWorkspace: ctx.workspaces.create?.bind(ctx.workspaces), useDirectoryFlowAvailable: ctx.slots.entries?.('directory.browser')?.length > 0 }) }, HeroUnscopedWorkspaceSlot))
+  installSessionDeleteAndArchiveHooks(ctx, statusStore)
+  installUngroupedMenu(ctx, statusStore)
+  installSettingsPanel(ctx, statusStore)
 }

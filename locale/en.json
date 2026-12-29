@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Unscoped sessions",
-    "description": "Start conversations without attaching to a workspace directly from the New session workspace chip (hover the folder icon and click ⊗) or workspace menu (Don't work in a workspace). Each unscoped conversation creates an isolated 0700 working directory under $DSH_HOME/unscoped-sessions when the first message is sent and appears natively under Ungrouped."
+    "description": "Start workspace-less temporary sessions from the Hero picker and manage or clean up their residual directories from plugin settings."
   },
   "chip": {
     "detach": "Don't work in a workspace",

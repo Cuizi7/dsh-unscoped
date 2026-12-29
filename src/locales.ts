@@ -1,0 +1,53 @@
+export const LOCALE_NS = 'unscoped'
+
+export const zh = {
+  'chip.detach': '不使用工作区', 'chip.unscopedLabel': '不使用工作区',
+  'menu.search': '搜索工作区', 'menu.noResults': '无匹配工作区', 'menu.addWorkspace': '添加工作区…',
+  'menu.dontUseWorkspace': '不使用工作区', 'menu.defaultWorkspace': '默认工作区',
+  'folderError.title': '无法打开文件夹', 'folderError.retry': '重新选择', 'error.noWorkspaceAvailable': '暂无可用工作区',
+  'session.delete': '删除会话', 'session.deleteConfirmTitle': '永久删除此临时会话？',
+  'session.deleteConfirmExclusive': '此操作将永久删除会话及其临时目录中的文件。',
+  'session.deleteConfirmShared': '此目录由其他 Fork 会话共享，删除会话后将保留目录。',
+  'session.deleteConfirmAction': '永久删除', 'session.deletePending': '正在删除…', 'session.untitled': '未命名',
+  'toast.archivedResidual': '会话已归档，临时目录仍保留在磁盘（可在插件设置中清理），可',
+  'ungrouped.actionsAria': '“未分组”的操作', 'ungrouped.manageCleanup': '管理临时目录与清理…',
+  'settings.summary': '管理临时目录与清理', 'settings.title': '临时目录与清理', 'settings.rootLabel': '根目录',
+  'settings.activeCount': '受保护目录', 'settings.residualCount': '残留目录', 'settings.reclaimableSize': '可回收空间',
+  'settings.refresh': '刷新', 'settings.cleanupAll': '一键清理全部残留', 'settings.empty': '没有可清理的残留目录。',
+  'settings.kindArchived': '已归档会话', 'settings.kindAbandonedBlank': '空白残留会话', 'settings.kindOrphan': '孤立目录',
+  'settings.linkedSessions': '关联会话', 'settings.linkedBlankSessions': '关联空白会话', 'settings.noLinkedSession': '无关联会话',
+  'settings.filesCount': '个文件', 'settings.filesCountTruncated': '个文件以上', 'settings.cleanupItem': '清理',
+  'settings.confirmSingleTitle': '确认清理此目录？', 'settings.confirmBatchTitle': '确认清理这些目录？',
+  'settings.confirmOrphanDesc': '目录中的文件将被永久删除。',
+  'settings.confirmWithSessionsDesc': '关联的会话记录和文件将一并永久删除，无法恢复。',
+  'settings.confirmBatchDesc': '所选目录中的文件将被永久删除。', 'settings.confirmAction': '确认永久清理',
+  'settings.cleaning': '正在清理…', 'settings.resultBanner': '清理完成', 'common.cancel': '取消', 'common.close': '关闭',
+  'error.materializeFailed': '创建无工作区会话目录失败',
+} as const
+
+export const en = {
+  'chip.detach': "Don't work in a workspace", 'chip.unscopedLabel': 'No workspace',
+  'menu.search': 'Search workspaces', 'menu.noResults': 'No matching workspaces', 'menu.addWorkspace': 'Add workspace…',
+  'menu.dontUseWorkspace': "Don't work in a workspace", 'menu.defaultWorkspace': 'Default workspace',
+  'folderError.title': "Couldn't open folder", 'folderError.retry': 'Choose again', 'error.noWorkspaceAvailable': 'No workspace is available',
+  'session.delete': 'Delete session', 'session.deleteConfirmTitle': 'Permanently delete this temporary session?',
+  'session.deleteConfirmExclusive': 'This permanently deletes the session and files in its temporary folder.',
+  'session.deleteConfirmShared': 'This directory is shared with another Fork session and will be retained.',
+  'session.deleteConfirmAction': 'Delete permanently', 'session.deletePending': 'Deleting…', 'session.untitled': 'Untitled',
+  'toast.archivedResidual': 'Session archived; temporary folder remains on disk (clean up in plugin settings). You can ',
+  'ungrouped.actionsAria': 'Actions for Ungrouped', 'ungrouped.manageCleanup': 'Manage temporary folders & cleanup…',
+  'settings.summary': 'Manage temporary folders & cleanup', 'settings.title': 'Temporary folders & cleanup', 'settings.rootLabel': 'Root directory',
+  'settings.activeCount': 'Protected directories', 'settings.residualCount': 'Residual directories', 'settings.reclaimableSize': 'Reclaimable space',
+  'settings.refresh': 'Refresh', 'settings.cleanupAll': 'Clean up all residuals', 'settings.empty': 'There are no residual directories to clean up.',
+  'settings.kindArchived': 'Archived session', 'settings.kindAbandonedBlank': 'Abandoned blank session', 'settings.kindOrphan': 'Orphan folder',
+  'settings.linkedSessions': 'Linked sessions', 'settings.linkedBlankSessions': 'Linked blank sessions', 'settings.noLinkedSession': 'No linked session',
+  'settings.filesCount': 'files', 'settings.filesCountTruncated': 'files or more', 'settings.cleanupItem': 'Clean up',
+  'settings.confirmSingleTitle': 'Clean up this directory?', 'settings.confirmBatchTitle': 'Clean up these directories?',
+  'settings.confirmOrphanDesc': 'Files in these directories will be permanently deleted.',
+  'settings.confirmWithSessionsDesc': 'Linked session records and files will be permanently deleted together and cannot be recovered.',
+  'settings.confirmBatchDesc': 'Files in the selected directories will be permanently deleted.', 'settings.confirmAction': 'Clean up permanently',
+  'settings.cleaning': 'Cleaning…', 'settings.resultBanner': 'Cleanup complete', 'common.cancel': 'Cancel', 'common.close': 'Close',
+  'error.materializeFailed': 'Failed to create unscoped session directory',
+} as const
+
+export type LocaleKey = keyof typeof en

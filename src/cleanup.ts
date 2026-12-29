@@ -132,17 +132,21 @@ async function isSessionPositivelyBlank(ctx: Context, header: Header, listedSess
     }
   }
 
+  let cached: any
   try {
-    const cached = getService(ctx, 'sessionProjections')?.getProjectionsFromCache?.(header, ['sessionListMetadata'])
+    cached = getService(ctx, 'sessionProjections')?.getProjectionsFromCache?.(header, ['sessionListMetadata'])
     const blank = cached?.values?.sessionListMetadata?.blank
-    if (typeof blank === 'boolean') return blank
+    if (blank === false) return false
+    if (blank === true && typeof query?.observeSession !== 'function') return true
   } catch {
     // A cache read failure still permits direct read-only observation.
   }
+  if (cached?.values?.sessionListMetadata?.blank === false) return false
+  if (cached?.values?.sessionListMetadata?.blank === true && typeof query?.observeSession !== 'function') return true
   if (typeof query?.observeSession !== 'function') return false
   let obs
   try {
-    obs = await query.observeSession(header.id)
+    obs = await query.observeSession(header.id, { projectionMode: 'none' })
     return Array.isArray(obs?.events) && !obs.events.some(
       (event: any) => event?.type === 'turn/start' || event?.type === 'user/message',
     )
@@ -189,7 +193,7 @@ async function classify(ctx: Context, catalog: Catalog, name: string, now: numbe
       continue
     }
     const created = timestamp(header.createdAt, now)
-    const linked = { sessionId: id, title: header.title ?? id, updatedAt: timestamp(header.updatedAt, created) }
+    const linked = { sessionId: id, title: header.title ?? '', updatedAt: timestamp(header.updatedAt, created) }
     if (catalog.archived.has(id)) {
       archived.push(linked)
     } else if (now - created >= ABANDONED_BLANK_GRACE_MS &&

@@ -35,9 +35,10 @@ for (const localeFile of ['locale/en.json', 'locale/zh.json']) {
 
 const clientBundle = fs.readFileSync(path.join(ROOT, 'client/client.js'), 'utf8')
 assert.ok(
-  !clientBundle.includes('@deepseek-ai/dsh-client-ui-primitives'),
-  'client bundle must not import @deepseek-ai/dsh-client-ui-primitives',
+  !clientBundle.includes('@deepseek-ai/'),
+  'client bundle must not import @deepseek-ai/*',
 )
+assert.ok(!clientBundle.includes('__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED'))
 
 const cacheDir = path.join(os.tmpdir(), 'dsh-unscoped-npm-cache')
 const packJson = execFileSync(

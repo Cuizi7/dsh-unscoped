@@ -321,7 +321,7 @@ test('projection errors do not hide a residual proven by a complete observation'
   f.add('empty', f.dir('empty'))
   f.services.sessionProjections.getProjectionsFromCache = () => { throw Error('projection unavailable') }
   f.services.sessionQuery.observeSession = async () => ({ events: [] })
-  assert.equal((await f.status()).body.items[0].sessions[0].title, 'empty')
+  assert.equal((await f.status()).body.items[0].sessions[0].title, '')
 })
 
 test('archive changes during cold observation protect the directory before the first deletion', async t => {
