@@ -386,27 +386,32 @@ export async function executeCleanupDirs(
     directories: for (const dirName of new Set<string>(raw.dirNames)) {
       try {
         const original = await checkedDirectory(root, dirName)
-        const catalog = await collectCatalog(ctx, root, deleted)
+        let catalog = await collectCatalog(ctx, root, deleted)
         const residual = await classify(ctx, catalog, dirName, options.nowMs ?? Date.now())
         if (!residual) {
           skippedActiveDirs.push(dirName)
           continue
         }
-        for (const [index, { sessionId }] of residual.sessions.entries()) {
+        for (const [index, { sessionId, blank }] of residual.sessions.entries()) {
           if (deleted.has(sessionId)) continue
           if (index > 0) {
             // A sibling can be unarchived or receive its first turn while DSH
             // is stopping the previous session and reserving its write locks.
-            const current = await collectCatalog(ctx, root, deleted)
-            const latest = await classify(ctx, current, dirName, options.nowMs ?? Date.now())
+            catalog = await collectCatalog(ctx, root, deleted)
+            const latest = await classify(ctx, catalog, dirName, options.nowMs ?? Date.now())
             if (!latest?.sessions.some(item => item.sessionId === sessionId)) {
               skippedActiveDirs.push(dirName)
               continue directories
             }
           }
           const registry = getService(ctx, 'workspaceRegistry')
-          // A cold sibling's observation can yield after the archive snapshot.
-          if (catalog.archived.has(sessionId) && !new Set(registry.archivedSessionIds).has(sessionId)) {
+          // Checking a cold sibling can yield after this candidate's original
+          // proof. Recheck the reason for deleting this exact session last.
+          const header = catalog.headers.get(sessionId)
+          const eligible = blank
+            ? header && await isSessionPositivelyBlank(ctx, header, catalog.live.get(sessionId))
+            : new Set(registry.archivedSessionIds).has(sessionId)
+          if (!eligible) {
             skippedActiveDirs.push(dirName)
             continue directories
           }

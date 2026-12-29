@@ -338,3 +338,18 @@ test('archive changes during cold observation protect the directory before the f
   assert.deepEqual(f.deleted, [])
   assert.ok(fs.existsSync(cwd))
 })
+
+test('a first turn during cold sibling observation protects the previously blank root', async t => {
+  const f = fixture(t)
+  const cwd = f.dir('shared')
+  const header = f.add('a', cwd)
+  f.live.set('a', { header, blank: true })
+  f.add('b', cwd)
+  f.services.sessionQuery.observeSession = async () => {
+    f.live.get('a').blank = false
+    return { events: [] }
+  }
+  assert.deepEqual((await f.cleanup(['shared'])).body.skippedActiveDirs, ['shared'])
+  assert.deepEqual(f.deleted, [])
+  assert.ok(fs.existsSync(cwd))
+})
