@@ -1,4 +1,5 @@
 import {
+  DELETE_SESSION_PATH,
   MATERIALIZE_PATH,
   type MaterializeRequest,
   type MaterializeResponse,
@@ -9,6 +10,7 @@ import {
 export interface DraftControllerDeps {
   readonly sessions: {
     readonly list: {
+      subscribe?(listener: () => void): () => void
       getSnapshot(): {
         readonly ids: readonly string[]
         readonly byId: Record<string, any>
@@ -44,6 +46,8 @@ export interface DraftControllerDeps {
     ): Promise<void>
     startSession(workspaceId?: string, options?: Record<string, unknown>): void
   }
+  readonly listSyncTimeoutMs?: number
+  readonly onNotifyError?: (message: string) => void
   readonly fetchImpl?: typeof fetch
 }
 
@@ -56,23 +60,6 @@ export interface UnscopedDraftSnapshot {
 interface RecordedSubmission {
   readonly input: Record<string, any>
   readonly handle: { readonly requestId: string; abandon(): void }
-}
-
-function makeClientFailure(code: string, message: string): Error & {
-  code: string
-  details: Record<string, unknown>
-  isDSHRemoteError: true
-} {
-  const err = new Error(message) as Error & {
-    code: string
-    details: Record<string, unknown>
-    isDSHRemoteError: true
-  }
-  err.name = 'RemoteError'
-  err.code = code
-  err.details = {}
-  err.isDSHRemoteError = true
-  return err
 }
 
 function readProjection(session: any, key: string): any {
@@ -164,6 +151,12 @@ export class UnscopedDraftController {
   private activeSessionId: string | undefined
   private capturedBaseline: RestoreBaseline | undefined
   private pendingInheritUnscoped = false
+  private pendingMaterialized?: {
+    readonly carrierSessionId: string
+    readonly sessionId: string
+    readonly cwd: string
+  }
+  private materializeAbort?: AbortController
   private inFlightMaterialize = false
   private disposed = false
 
@@ -182,12 +175,7 @@ export class UnscopedDraftController {
         this.pendingInheritUnscoped = false
         if (this.snapshot.unscopedActive) {
           void this.restoreCarrierBaselineIfDirty()
-          this.updateSnapshot({
-            unscopedActive: false,
-            materializing: false,
-            carrierSessionId: undefined,
-          })
-          this.capturedBaseline = undefined
+          this.leaveUnscoped()
         }
       } else if (this.activeSessionId && this.isNonBlankUngrouped(this.activeSessionId)) {
         this.pendingInheritUnscoped = true
@@ -212,18 +200,13 @@ export class UnscopedDraftController {
   syncActiveSession(sessionId: string | undefined): void {
     if (this.disposed) return
     this.activeSessionId = sessionId
-    if (!sessionId) return
+    if (!sessionId || this.inFlightMaterialize) return
 
     if (!this.isSessionBlank(sessionId)) {
       this.pendingInheritUnscoped = false
-      if (this.snapshot.unscopedActive && !this.inFlightMaterialize) {
+      if (this.snapshot.unscopedActive) {
         void this.restoreCarrierBaselineIfDirty()
-        this.capturedBaseline = undefined
-        this.updateSnapshot({
-          unscopedActive: false,
-          materializing: false,
-          carrierSessionId: undefined,
-        })
+        this.leaveUnscoped()
       }
       return
     }
@@ -235,13 +218,6 @@ export class UnscopedDraftController {
     }
 
     if (this.snapshot.unscopedActive) {
-      if (
-        this.snapshot.carrierSessionId &&
-        this.snapshot.carrierSessionId !== sessionId
-      ) {
-        void this.restoreCarrierBaselineIfDirty()
-        this.capturedBaseline = undefined
-      }
       this.bindCarrierSession(sessionId)
       this.updateSnapshot({
         unscopedActive: true,
@@ -252,11 +228,12 @@ export class UnscopedDraftController {
   }
 
   async activateUnscoped(currentSessionId?: string): Promise<void> {
-    if (this.disposed) return
+    if (this.disposed || this.inFlightMaterialize) return
     const wsSnapshot = this.deps.workspaces.list.getSnapshot()
     const targetCarrier = currentSessionId ?? this.activeSessionId
 
     if (wsSnapshot.items.length === 0 && !targetCarrier) {
+      this.deps.onNotifyError?.('Add a workspace first to start an unscoped session.')
       return
     }
 
@@ -274,6 +251,7 @@ export class UnscopedDraftController {
     if (firstWorkspaceId) {
       this.pendingInheritUnscoped = true
       await this.deps.uiWorkspace.openWorkspace(firstWorkspaceId, (sid) => {
+        if (this.disposed || this.inFlightMaterialize) return
         this.pendingInheritUnscoped = false
         this.bindCarrierSession(sid)
         this.updateSnapshot({
@@ -297,13 +275,7 @@ export class UnscopedDraftController {
     }
     if (this.disposed || this.inFlightMaterialize) return
 
-    this.capturedBaseline = undefined
-    this.updateSnapshot({
-      unscopedActive: false,
-      materializing: false,
-      carrierSessionId: undefined,
-    })
-
+    this.leaveUnscoped()
     pickInHero(workspaceId)
   }
 
@@ -311,15 +283,67 @@ export class UnscopedDraftController {
     if (this.disposed) return
     this.disposed = true
     this.deps.uiWorkspace.startSession = this.originalStartSession
-    for (const [session, originals] of this.patchedSessions.entries()) {
-      if (originals.beginSubmission !== undefined) {
-        session.beginSubmission = originals.beginSubmission
-      }
-      session.prompt = originals.prompt
-    }
-    this.patchedSessions.clear()
-    this.recordedSubmissions.clear()
     this.listeners.clear()
+    this.leaveUnscoped()
+  }
+
+  private unpatchSession(session: any): void {
+    const originals = this.patchedSessions.get(session)
+    if (!originals) return
+    if (originals.beginSubmission !== undefined) session.beginSubmission = originals.beginSubmission
+    session.prompt = originals.prompt
+    this.patchedSessions.delete(session)
+    this.recordedSubmissions.clear()
+  }
+
+  private abandonPendingMaterialized(): void {
+    if (!this.pendingMaterialized) return
+    const targetId = this.pendingMaterialized.sessionId
+    this.pendingMaterialized = undefined
+    const fetchFn = this.deps.fetchImpl ?? globalThis.fetch
+    void fetchFn(DELETE_SESSION_PATH, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: targetId, onlyIfBlank: true }),
+    }).catch(() => {})
+  }
+
+  private leaveUnscoped(): void {
+    this.materializeAbort?.abort()
+    this.abandonPendingMaterialized()
+    for (const session of this.patchedSessions.keys()) this.unpatchSession(session)
+    this.capturedBaseline = undefined
+    this.updateSnapshot({ unscopedActive: false, materializing: false, carrierSessionId: undefined })
+  }
+
+  private async waitForSessionCatalogued(sessionId: string, signal: AbortSignal): Promise<void> {
+    const list = this.deps.sessions.list
+    const present = () => list.getSnapshot().byId[sessionId] !== undefined
+    signal.throwIfAborted()
+    if (this.disposed) throw new Error('Draft controller disposed')
+    if (present() || typeof list.subscribe !== 'function') return
+
+    let unsubscribe: (() => void) | undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const subscribe = list.subscribe.bind(list)
+    let abort: () => void
+    try {
+      await new Promise<void>((resolve, reject) => {
+        abort = () => reject(new Error('Session sync aborted'))
+        signal.addEventListener('abort', abort, { once: true })
+        timer = setTimeout(() => reject(new Error(
+          'Timed out waiting for new session to sync. Check your connection and try again.',
+        )), this.deps.listSyncTimeoutMs ?? 8_000)
+        const check = () => { if (present()) resolve() }
+        unsubscribe = subscribe(check)
+        check()
+      })
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', abort!)
+      unsubscribe?.()
+    }
   }
 
   private updateSnapshot(next: UnscopedDraftSnapshot): void {
@@ -351,8 +375,16 @@ export class UnscopedDraftController {
   }
 
   private bindCarrierSession(sessionId: string): void {
+    if (this.snapshot.carrierSessionId && this.snapshot.carrierSessionId !== sessionId) {
+      void this.restoreCarrierBaselineIfDirty()
+      this.abandonPendingMaterialized()
+      this.capturedBaseline = undefined
+    }
     const binding = this.deps.sessions.binding(sessionId)
     const session = binding?.session
+    for (const old of this.patchedSessions.keys()) {
+      if (old !== session) this.unpatchSession(old)
+    }
     if (!session) return
 
     if (this.snapshot.carrierSessionId !== sessionId || this.capturedBaseline === undefined) {
@@ -449,18 +481,16 @@ export class UnscopedDraftController {
 
       if (this.inFlightMaterialize) {
         recorded?.handle.abandon()
-        return {
-          ok: false,
-          error: makeClientFailure(
-            'session/agent-busy',
-            'Unscoped session creation is already in progress',
-          ),
-        }
+        throw new Error('Unscoped session creation is already in progress')
       }
 
+      const cancellation = new AbortController()
+      this.materializeAbort = cancellation
+      const syncSignal = signal ? AbortSignal.any([signal, cancellation.signal]) : cancellation.signal
       this.inFlightMaterialize = true
       this.updateSnapshot({ ...this.snapshot, materializing: true })
 
+      let targetSub: { requestId: string; abandon?(): void } | undefined
       let retainedRef: { release(): void; binding: { session: any }; ready?: Promise<unknown> } | undefined
       try {
         const receiptIds = content
@@ -472,6 +502,9 @@ export class UnscopedDraftController {
         const mat = await this.postMaterialize(
           {
             mode: 'materialize',
+            ...(this.pendingMaterialized?.carrierSessionId === sessionId
+              ? { reuseSessionId: this.pendingMaterialized.sessionId }
+              : {}),
             sourceSessionId: sessionId,
             ...(agentPreset ? { agentPreset } : {}),
             ...(receiptIds.length > 0 ? { receiptIds } : {}),
@@ -481,6 +514,11 @@ export class UnscopedDraftController {
         if (mat.mode !== 'materialize') {
           throw new Error('Unexpected materialize response mode')
         }
+
+        this.pendingMaterialized = { carrierSessionId: sessionId, sessionId: mat.sessionId, cwd: mat.cwd }
+        if (cancellation.signal.aborted) this.abandonPendingMaterialized()
+        await this.waitForSessionCatalogued(mat.sessionId, syncSignal)
+        syncSignal.throwIfAborted()
 
         const rewrittenContent = content.map((part) =>
           typeof part.receiptId === 'string' && mat.receiptMap[part.receiptId]
@@ -501,8 +539,10 @@ export class UnscopedDraftController {
 
         let switched = false
         const commitSwitchAndClearSource = () => {
-          if (switched) return
+          if (switched || cancellation.signal.aborted) return
           switched = true
+          this.pendingMaterialized = undefined
+          this.unpatchSession(session)
           if (baseline && !sameBaseline(captureSessionBaseline(session), baseline)) {
             void this.postMaterialize({
               mode: 'restore',
@@ -523,7 +563,7 @@ export class UnscopedDraftController {
         }
 
         if (recorded && typeof targetSession.beginSubmission === 'function') {
-          const targetSub = targetSession.beginSubmission({
+          targetSub = targetSession.beginSubmission({
             mode: recorded.input.mode,
             text: recorded.input.text,
             attachments: recorded.input.attachments,
@@ -532,41 +572,21 @@ export class UnscopedDraftController {
             },
             onRetire: recorded.input.onRetire,
           })
-          const result = await targetSession.prompt(
-            rewrittenContent,
-            mode,
-            signal,
-            targetSub.requestId,
-          )
-          if (!result?.ok) {
-            targetSub.abandon?.()
-            recorded.handle.abandon()
-            this.updateSnapshot({ ...this.snapshot, materializing: false })
-            return result
-          }
-          commitSwitchAndClearSource()
-          return result
         }
 
-        const result = await targetSession.prompt(rewrittenContent, mode, signal)
+        const result = await targetSession.prompt(rewrittenContent, mode, signal, targetSub?.requestId)
         if (!result?.ok) {
-          recorded?.handle.abandon()
-          this.updateSnapshot({ ...this.snapshot, materializing: false })
-          return result
+          throw new Error(result?.error?.message || result?.error?.code || 'Failed to send message')
         }
         commitSwitchAndClearSource()
         return result
       } catch (err: unknown) {
+        targetSub?.abandon?.()
         recorded?.handle.abandon()
         this.updateSnapshot({ ...this.snapshot, materializing: false })
-        return {
-          ok: false,
-          error: makeClientFailure(
-            'gateway/internal',
-            err instanceof Error ? err.message : String(err),
-          ),
-        }
+        throw new Error(err instanceof Error ? err.message : String(err))
       } finally {
+        this.materializeAbort = undefined
         this.inFlightMaterialize = false
         retainedRef?.release()
       }

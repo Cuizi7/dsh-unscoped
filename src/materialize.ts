@@ -1,5 +1,7 @@
-import { rm } from 'node:fs/promises'
-import { allocateUnscopedSessionDir } from './allocator.js'
+import { lstat, realpath, rm } from 'node:fs/promises'
+import path from 'node:path'
+import { allocateUnscopedSessionDir, resolveUnscopedRootDir } from './allocator.js'
+import { isDirectChildOfUnscopedRoot } from './shared.js'
 import type {
   MaterializeRequest,
   ModelSelectionSnapshot,
@@ -13,6 +15,7 @@ export interface UnscopedHostConfig {
 const ALLOWED_TOP_KEYS = new Set([
   'mode',
   'sourceSessionId',
+  'reuseSessionId',
   'restoreBaseline',
   'agentPreset',
   'receiptIds',
@@ -119,6 +122,14 @@ function parseMaterializeRequest(raw: unknown): Required<Pick<MaterializeRequest
     sourceSessionId = raw.sourceSessionId.trim()
   }
 
+  let reuseSessionId: string | undefined
+  if (raw.reuseSessionId !== undefined) {
+    if (typeof raw.reuseSessionId !== 'string' || !raw.reuseSessionId.trim()) {
+      throw new BadRequestError('invalid-request', 'reuseSessionId must be a non-empty string')
+    }
+    reuseSessionId = raw.reuseSessionId.trim()
+  }
+
   let agentPreset: string | undefined
   if (raw.agentPreset !== undefined) {
     if (typeof raw.agentPreset !== 'string' || raw.agentPreset.trim().length === 0) {
@@ -144,16 +155,15 @@ function parseMaterializeRequest(raw: unknown): Required<Pick<MaterializeRequest
   return {
     mode,
     ...(sourceSessionId !== undefined ? { sourceSessionId } : {}),
+    ...(reuseSessionId !== undefined ? { reuseSessionId } : {}),
     ...(agentPreset !== undefined ? { agentPreset } : {}),
     ...(receiptIds !== undefined ? { receiptIds } : {}),
     ...(restoreBaseline !== undefined ? { restoreBaseline } : {}),
   }
 }
 
-function getService(ctx: Record<string, any> | undefined, key: string): any {
-  if (!ctx) return undefined
-  if (typeof ctx.get === 'function') return ctx.get(key)
-  return ctx[key]
+export function getService(ctx: Record<string, any> | undefined, key: string): any {
+  return ctx?.get?.(key)
 }
 
 function getAgentService(ctx: Record<string, any>, agent: any, key: string): any {
@@ -225,12 +235,27 @@ async function resolveLiveAgent(ctx: Record<string, any>, sessionId: string): Pr
 
 function isAgentSessionBlank(ctx: Record<string, any>, agent: any): boolean {
   if (!agent?.session) return false
+  const blank = getService(ctx, 'sessionQuery')?.getListMetadata?.(agent.session)?.blank
+  if (typeof blank === 'boolean') return blank
   const agents = getService(ctx, 'agents')
   if (typeof agents?.turnBoundaryOf === 'function') {
     const boundary = agents.turnBoundaryOf(agent.session)
     return boundary.openTurnStartSeq === null && boundary.lastTurn === 0
   }
   return false
+}
+
+async function reusableTarget(ctx: Record<string, any>, config: UnscopedHostConfig | undefined, sessionId: string) {
+  const rawRoot = resolveUnscopedRootDir(config?.rootDir)
+  const root = await realpath(rawRoot).catch(() => rawRoot)
+  const agent = await resolveLiveAgent(ctx, sessionId)
+  const cwd: string | undefined = agent?.session?.header?.cwd
+  if (!cwd || !isDirectChildOfUnscopedRoot(cwd, [root, rawRoot])) return
+  const dir = path.normalize(cwd).replace(/[\\/]+$/, '')
+  const stat = await lstat(dir).catch(() => undefined)
+  if (!stat?.isDirectory() || stat.isSymbolicLink()) return
+  if (await realpath(path.dirname(dir)).catch(() => undefined) !== root) return
+  if (isAgentSessionBlank(ctx, agent)) return { sessionId, cwd, agent }
 }
 
 function readAgentModelSelection(agent: any): ModelSelectionSnapshot | undefined {
@@ -363,8 +388,11 @@ export async function executeMaterializeOrRestore(
     }
   }
 
+  const existing = req.reuseSessionId
+    ? await reusableTarget(ctx, config, req.reuseSessionId)
+    : undefined
   const sessionController = getService(ctx, 'sessionController')
-  if (typeof sessionController?.create !== 'function') {
+  if (!existing && typeof sessionController?.create !== 'function') {
     return {
       status: 500,
       body: {
@@ -375,15 +403,16 @@ export async function executeMaterializeOrRestore(
     }
   }
 
-  const cwd = await allocateUnscopedSessionDir({ rootDir: config?.rootDir })
+  const cwd = existing?.cwd ?? await allocateUnscopedSessionDir({ rootDir: config?.rootDir })
   let committed = false
   try {
-    const created = await sessionController.create({
+    // A retry already has a composed agent. Creating again can mint a second session.
+    const created = existing ?? await sessionController.create({
       cwd,
       ...(req.agentPreset !== undefined ? { agentPreset: req.agentPreset } : {}),
     })
     const targetSessionId: string = created.sessionId
-    const targetAgent = await resolveLiveAgent(ctx, targetSessionId)
+    const targetAgent = existing?.agent ?? await resolveLiveAgent(ctx, targetSessionId)
 
     const receiptMap: Record<string, string> = {}
     if (uniqueReceiptIds.length > 0) {
@@ -402,8 +431,8 @@ export async function executeMaterializeOrRestore(
       }
 
       const planWanted = await readAgentPlanActive(ctx, sourceAgent)
-      if (planWanted) {
-        await writeAgentPlanActive(ctx, targetAgent, true)
+      if (planWanted || existing) {
+        await writeAgentPlanActive(ctx, targetAgent, planWanted)
       }
 
       const sourcePerms = getAgentService(ctx, sourceAgent, 'permissionPresets')
@@ -436,7 +465,7 @@ export async function executeMaterializeOrRestore(
       },
     }
   } catch (err: unknown) {
-    if (!committed) {
+    if (!existing && !committed) {
       await rm(cwd, { recursive: true, force: true }).catch(() => {})
     }
     if (err instanceof BadRequestError) {

@@ -575,3 +575,68 @@ test('Final Review regressions: single Host export form, strict principal check,
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 })
+
+test('retry reuses only a proven blank direct directory, restages and syncs without minting', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-retry-'))
+  const host = createFakeHost(tmp)
+  t.after(() => { host.restoreEnv(); fs.rmSync(tmp, { recursive: true, force: true }) })
+  apply(host.ctx, {})
+  const source = host.makeAgent('source', { planActive: true })
+  host.fileUploads.seed(source, 'a', { name: 'file' })
+  const send = reuseSessionId => host.invokeHttp({
+    peer: { role: 'owner' },
+    body: JSON.stringify({ sourceSessionId: 'source', reuseSessionId, agentPreset: 'standard', receiptIds: ['a'] }),
+  })
+  for (const bad of [' ', 1, null]) assert.equal((await send(bad)).status, 400)
+  const { json: first } = await send()
+  source.session.planActive = false
+  source.session.permissionPreset = 'read-only'
+  source.currentModel.model = 'changed'
+  const { json: retry } = await send(' ' + first.sessionId + ' ')
+  assert.equal(retry.sessionId, first.sessionId)
+  assert.equal(retry.cwd, first.cwd)
+  assert.notEqual(retry.receiptMap.a, first.receiptMap.a)
+  assert.equal(host.createCalls.length, 1)
+  const target = host.agentsById.get(first.sessionId)
+  assert.equal(target.session.planActive, false)
+  assert.equal(target.session.permissionPreset, 'read-only')
+  assert.equal(target.currentModel.model, 'changed')
+  host.fileUploads.stage = () => { throw new Error('stage failed') }
+  assert.equal((await send(first.sessionId)).status, 500)
+  assert.ok(fs.existsSync(first.cwd))
+})
+
+test('reuse falls back to fresh private directories for unsafe or unavailable targets', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-reuse-'))
+  const host = createFakeHost(tmp)
+  t.after(() => { host.restoreEnv(); fs.rmSync(tmp, { recursive: true, force: true }) })
+  apply(host.ctx, {})
+  const root = path.join(tmp, 'unscoped-sessions')
+  fs.mkdirSync(path.join(root, 'used'), { recursive: true })
+  fs.symlinkSync(tmp, path.join(root, 'link'))
+  host.makeAgent('used', { cwd: path.join(root, 'used'), turnBoundary: { lastTurn: 1, openTurnStartSeq: null } })
+  for (const name of ['link', 'missing']) host.makeAgent(name, { cwd: path.join(root, name) })
+  host.makeAgent('outside', { cwd: tmp })
+  for (const reuseSessionId of ['used', 'missing', 'unknown', 'link', 'outside']) {
+    const res = await host.invokeHttp({ peer: { role: 'owner' }, body: JSON.stringify({ reuseSessionId }) })
+    assert.equal(res.status, 200)
+    assert.notEqual(res.json.sessionId, reuseSessionId)
+    assert.equal(fs.statSync(res.json.cwd).mode & 0o777, 0o700)
+  }
+  assert.equal(host.createCalls.length, 5)
+})
+
+test('managed path helpers match absolute child boundaries across platforms', async () => {
+  const { isDirectChildOfUnscopedRoot: direct, findManagedChildDirName: child } = await import('../lib/shared.js')
+  const roots = ['/tmp/root/', 'C:\\dsh\\root\\']
+  for (const p of ['/tmp/root/a/', 'C:\\dsh\\root\\a', 'C:/dsh/root/a']) {
+    assert.equal(direct(p, roots), true)
+    assert.equal(child(p, roots), 'a')
+  }
+  assert.equal(child('/tmp/root/a/nested', roots), 'a')
+  assert.equal(direct('/tmp/root/a/nested', roots), false)
+  for (const p of [undefined, '/tmp/root', 'tmp/root/a', '/tmp/root-other/a', '/tmp/root/../a', '/tmp/root/a/../b', '/tmp/root/.', '/tmp/root/a\0']) {
+    assert.equal(child(p, roots), undefined)
+    assert.equal(direct(p, roots), false)
+  }
+})

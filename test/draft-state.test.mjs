@@ -303,14 +303,10 @@ test('failed materialize rolls back cleanly without clearing draft or attachment
       draftCleared = true
     },
   })
-  const res = await carrier.prompt(
-    [{ type: 'text', text: 'important long draft' }],
-    'queue',
-    undefined,
-    sub.requestId,
+  await assert.rejects(
+    carrier.prompt([{ type: 'text', text: 'important long draft' }], 'queue', undefined, sub.requestId),
+    { name: 'Error', message: 'disk full' },
   )
-
-  assert.equal(res.ok, false)
   assert.equal(draftCleared, false)
   assert.equal(ctrl.getSnapshot().unscopedActive, true)
   assert.deepEqual(env.openedSessions, [])
@@ -381,8 +377,7 @@ test('Review Focus #1, #3, #5 & Ungrouped startSession inheritance', async () =>
   const beforeCount = env.fetchCalls.length
   const p1 = carrier1.prompt([{ type: 'text', text: 'first' }], 'queue')
   const p2 = carrier1.prompt([{ type: 'text', text: 'duplicate' }], 'queue')
-  const r2 = await p2
-  assert.equal(r2.ok, false)
+  await assert.rejects(p2, { message: 'Unscoped session creation is already in progress' })
   releaseFetch()
   const r1 = await p1
   assert.equal(r1.ok, true)
@@ -450,8 +445,7 @@ test('Final Review regressions: blank-to-blank carrier switch (#1), sidebar non-
       },
     }
   })
-  const failedTargetRes = await carrier1.prompt([{ type: 'text', text: 'will fail on target' }], 'queue')
-  assert.equal(failedTargetRes.ok, false)
+  await assert.rejects(carrier1.prompt([{ type: 'text', text: 'will fail on target' }], 'queue'), /target failed/)
   assert.equal(ctrl.getSnapshot().unscopedActive, true)
   assert.equal(env.fetchCalls.length, 1)
   assert.equal(env.fetchCalls[0].body.restoreBaseline, undefined)
@@ -506,5 +500,108 @@ test('Final Review regressions: blank-to-blank carrier switch (#1), sidebar non-
   assert.equal(emptyEnv.fetchCalls.length, 0)
   emptyCtrl.dispose()
 
+  ctrl.dispose()
+})
+
+async function pendingDraft(options = {}) {
+  const env = createFakeClientEnv()
+  const carrier = env.makeClientSession('carrier-1')
+  const original = { prompt: carrier.prompt, begin: carrier.beginSubmission }
+  const listeners = new Set()
+  env.sessions.list.subscribe = (fn) => {
+    listeners.add(fn)
+    return () => listeners.delete(fn)
+  }
+  env.setFetchHandler(async () => ({
+    ok: true,
+    json: async () => ({ ok: true, mode: 'materialize', sessionId: 'target', cwd: '/tmp/u', receiptMap: {} }),
+  }))
+  const ctrl = new UnscopedDraftController({ ...env, ...options })
+  await ctrl.activateUnscoped('carrier-1')
+  return { env, ctrl, carrier, original, listeners }
+}
+
+test('HTTP before catalog notification waits before retain, ignores unrelated updates and unsubscribes', async () => {
+  const { env, ctrl, carrier, listeners, original } = await pendingDraft()
+  const send = carrier.prompt([], 'queue')
+  await new Promise(setImmediate)
+  assert.equal(listeners.size, 1)
+  for (const notify of listeners) notify()
+  assert.equal(env.sessions.binding('target'), undefined)
+  assert.deepEqual(env.openedSessions, [])
+  env.makeClientSession('target')
+  for (const notify of listeners) notify()
+  assert.equal((await send).ok, true)
+  assert.equal(listeners.size, 0)
+  assert.deepEqual(env.openedSessions, ['target'])
+  assert.equal(carrier.prompt, original.prompt)
+  ctrl.dispose()
+  assert.equal(env.fetchCalls.length, 1)
+})
+
+test('catalog timeout rejects for failSink, abandons echo and retries the same session', async () => {
+  const { env, ctrl, carrier, listeners } = await pendingDraft({ listSyncTimeoutMs: 5 })
+  const sub = carrier.beginSubmission({ text: 'keep' })
+  await assert.rejects(carrier.prompt([], 'queue', undefined, sub.requestId), {
+    message: 'Timed out waiting for new session to sync. Check your connection and try again.',
+  })
+  assert.equal(carrier.activeEchoes.get(sub.requestId).abandoned, true)
+  assert.equal(ctrl.getSnapshot().materializing, false)
+  assert.equal(listeners.size, 0)
+  env.makeClientSession('target')
+  assert.equal((await carrier.prompt([], 'queue')).ok, true)
+  assert.equal(env.fetchCalls[1].body.reuseSessionId, 'target')
+  ctrl.dispose()
+  assert.equal(env.fetchCalls.length, 2)
+})
+
+for (const exit of ['select', 'start', 'blank', 'nonblank', 'dispose']) {
+  test('aborting catalog wait releases listeners and cleans pending blank once on ' + exit, async () => {
+    const { env, ctrl, carrier, listeners, original } = await pendingDraft()
+    const abort = new AbortController()
+    const send = carrier.prompt([], 'queue', abort.signal)
+    await new Promise(setImmediate)
+    if (exit === 'dispose') ctrl.dispose()
+    else abort.abort()
+    await assert.rejects(send, /abort|disposed/i)
+    assert.equal(listeners.size, 0)
+    if (exit === 'select') await ctrl.selectWorkspace('ws-2', () => {})
+    if (exit === 'start') env.uiWorkspace.startSession('ws-2')
+    if (exit === 'blank' || exit === 'nonblank') {
+      env.makeClientSession('carrier-2', { blank: exit === 'blank' })
+      ctrl.syncActiveSession('carrier-2')
+    }
+    assert.equal(carrier.prompt, original.prompt)
+    assert.equal(carrier.beginSubmission, original.begin)
+    ctrl.dispose()
+    assert.deepEqual(env.fetchCalls.slice(1), [{
+      url: '/dsh-unscoped/api/delete-session', body: { sessionId: 'target', onlyIfBlank: true },
+    }])
+  })
+}
+
+test('target prompt rejection abandons both echoes and retries with reuseSessionId', async () => {
+  const { env, ctrl, carrier } = await pendingDraft()
+  const target = env.makeClientSession('target')
+  const original = target.prompt
+  target.prompt = async () => { throw new Error('socket disconnected') }
+  const sub = carrier.beginSubmission({ text: 'keep' })
+  await assert.rejects(carrier.prompt([], 'queue', undefined, sub.requestId), /socket disconnected/)
+  assert.equal(carrier.activeEchoes.get(sub.requestId).abandoned, true)
+  assert.equal([...target.activeEchoes.values()][0].abandoned, true)
+  target.prompt = original
+  assert.equal((await carrier.prompt([], 'queue')).ok, true)
+  assert.equal(env.fetchCalls[1].body.reuseSessionId, 'target')
+  ctrl.dispose()
+})
+
+test('activation without workspace or carrier notifies without materializing', async () => {
+  const env = createFakeClientEnv()
+  env.workspacesSnapshot.items = []
+  const notices = []
+  const ctrl = new UnscopedDraftController({ ...env, onNotifyError: msg => notices.push(msg) })
+  await ctrl.activateUnscoped()
+  assert.match(notices[0], /workspace/i)
+  assert.equal(env.fetchCalls.length, 0)
   ctrl.dispose()
 })
