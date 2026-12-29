@@ -427,8 +427,9 @@ export default async function check({ page, context, baseUrl, dshHome }) {
     await residualToast.waitFor({ state: 'visible', timeout: 8_000 })
   }
   assert.equal(fs.existsSync(dir2Path), true)
+  await dismissOpenDialogs(page)
   if (!(await settingsPanel.isVisible().catch(() => false))) {
-    await page.getByRole('button', { name: /^(插件|Plugins)$/ }).first().click()
+    await runWithDialogsCleared(page, () => page.getByRole('button', { name: /^(插件|Plugins)$/ }).first().click())
     if (!(await settingsPanel.isVisible({ timeout: 2_000 }).catch(() => false))) {
       await page.getByText(/^(无工作区会话|Unscoped sessions)$/).first().click()
     }
@@ -450,6 +451,7 @@ export default async function check({ page, context, baseUrl, dshHome }) {
   await page.getByTestId('dsh-unscoped-cleanup-all').click()
   await page.getByTestId('dsh-unscoped-cleanup-confirm').waitFor({ state: 'visible', timeout: 5_000 })
   await page.getByTestId('dsh-unscoped-cleanup-confirm-btn').click()
+  await page.getByTestId('dsh-unscoped-cleanup-confirm').waitFor({ state: 'detached', timeout: 10_000 })
   await page.getByTestId('dsh-unscoped-residual-row').first().waitFor({ state: 'detached', timeout: 10_000 })
   assert.equal(await page.getByTestId('dsh-unscoped-residual-row').count(), 0)
   assert.match(await settingsPanel.innerText(), /没有可清理的残留目录|no residual directories/i)
@@ -462,7 +464,7 @@ export default async function check({ page, context, baseUrl, dshHome }) {
   // 12. Verify Plugins panel shows "无工作区会话" / "Unscoped sessions" with a decoded SVG icon
   const pluginsNav = page.getByRole('button', { name: /^(插件|Plugins)$/ }).first()
   await pluginsNav.waitFor({ state: 'visible', timeout: 8_000 })
-  await pluginsNav.click()
+  await runWithDialogsCleared(page, () => pluginsNav.click())
   const pluginTitle = page.getByText(/^(无工作区会话|Unscoped sessions)$/).first()
   await pluginTitle.waitFor({ state: 'visible', timeout: 8_000 })
   const iconDecoded = await page.evaluate(() => {
