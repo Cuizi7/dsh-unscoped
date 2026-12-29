@@ -178,12 +178,13 @@ test('delete-session releases live agent leases before registry deletion and emi
   const liveCwd = f.dir('live')
   const liveHeader = f.add('live', liveCwd)
   let disposed = false
+  let attached = true
   const agent = {
     session: { header: liveHeader },
     cancel() {},
-    scope: { async dispose() { disposed = true; f.live.delete('live') } },
+    scope: { async dispose() { disposed = true; attached = false; f.live.delete('live') } },
   }
-  f.services.agents = { list: () => [agent], get: id => id === 'live' ? agent : undefined }
+  f.services.agents = { list: () => attached ? [agent] : [], get: id => id === 'live' && attached ? agent : undefined }
   const removed = []
   f.ctx.emit = (event, id) => removed.push([event, id])
   f.services.workspaceRegistry.deleteSession = async id => {
@@ -202,6 +203,33 @@ test('delete-session releases live agent leases before registry deletion and emi
   }
   assert.equal((await f.remove('cold-delete')).body.directoryRemoved, true)
   assert.deepEqual(removed, [['api-session/removed', 'cold-delete']])
+})
+
+test('delete-session invokes Cordis agentLoop.lifecycle disposer rather than awaiting its wrapper', async t => {
+  const f = fixture(t)
+  const cwd = f.dir('cordis-live')
+  const header = f.add('cordis-live', cwd)
+  let attached = true
+  let closed = false
+  const agent = { session: { header }, cancel() {} }
+  const lifecycle = () => {
+    closed = true
+    attached = false
+    f.live.delete('cordis-live')
+  }
+  lifecycle.then = () => { throw Error('wrapper must be called') }
+  lifecycle[Symbol.for('cordis.effect')] = { label: 'agentLoop.lifecycle(cordis-live)' }
+  f.services.agents = {
+    list: () => attached ? [agent] : [],
+    get: (id) => id === 'cordis-live' && attached ? agent : undefined,
+  }
+  f.services.sessionController = { ctx: { fiber: { _disposables: [lifecycle] } } }
+  f.services.workspaceRegistry.deleteSession = async id => {
+    assert.equal(closed, true)
+    f.stored.delete(id)
+    return [id]
+  }
+  assert.equal((await f.remove('cordis-live')).body.directoryRemoved, true)
 })
 
 test('reject invalid requests, real projects, symlinks and traversal before deleting sessions', async t => {

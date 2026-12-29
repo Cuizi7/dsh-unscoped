@@ -200,6 +200,43 @@ function rootAncestor(header: Header, headers: Map<string, Header>): Header | un
   return current
 }
 
+const CORDIS_EFFECT_SYMBOL = Symbol.for('cordis.effect')
+
+function findEffectWrapper(fiber: any, label: string): (() => unknown) | undefined {
+  if (!fiber?._disposables) return undefined
+  try {
+    for (const wrapper of fiber._disposables as Iterable<unknown>) {
+      if (typeof wrapper === 'function' && (wrapper as any)[CORDIS_EFFECT_SYMBOL]?.label === label) return wrapper as () => unknown
+    }
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
+async function disposeLiveAgentByEffect(ctx: Context, memberId: string): Promise<boolean> {
+  const fibers: any[] = []
+  const addFiber = (fiber: any) => { if (fiber && !fibers.includes(fiber)) fibers.push(fiber) }
+  addFiber(getService(ctx, 'sessionController')?.ctx?.fiber)
+  addFiber(getService(ctx, 'agentLoop')?.ctx?.fiber)
+  try { addFiber(ctx?.fiber?.parent?.fiber) } catch { /* optional context chain */ }
+
+  const lifecycleLabel = `agentLoop.lifecycle(${memberId})`
+  const scopeLabel = `agentLoop.scope(${memberId})`
+  const lifecycle = fibers.map((fiber) => findEffectWrapper(fiber, lifecycleLabel)).find(Boolean)
+  const scope = fibers.map((fiber) => findEffectWrapper(fiber, scopeLabel)).find(Boolean)
+  if (!lifecycle && !scope) return false
+  if (lifecycle) await lifecycle()
+  const agents = getService(ctx, 'agents')
+  const remainingScope = fibers.map((fiber) => findEffectWrapper(fiber, scopeLabel)).find(Boolean)
+  if (lifecycle) {
+    if (remainingScope) await remainingScope()
+  } else if (scope) {
+    await scope()
+  }
+  return agents?.get?.(memberId) === undefined
+}
+
 async function releaseLiveDeletionTree(ctx: Context, catalog: Catalog, rootId: string): Promise<Set<string>> {
   const children = new Map<string, Header[]>()
   for (const header of catalog.headers.values()) {
@@ -224,14 +261,19 @@ async function releaseLiveDeletionTree(ctx: Context, catalog: Catalog, rootId: s
   const disposedLiveIds = new Set<string>()
   for (const memberId of ordered) {
     const liveAgent = agents?.get?.(memberId)
+    const liveSessionEntry = getService(ctx, 'sessions')?.get?.(memberId)
+    if (!liveAgent && !liveSessionEntry) continue
+    if (await disposeLiveAgentByEffect(ctx, memberId)) {
+      disposedLiveIds.add(memberId)
+      continue
+    }
     if (!liveAgent) continue
     if (typeof liveAgent.scope?.dispose === 'function') {
       await liveAgent.scope.dispose()
-      disposedLiveIds.add(memberId)
     } else if (typeof liveAgent.dispose === 'function') {
       await liveAgent.dispose()
-      disposedLiveIds.add(memberId)
     }
+    if (agents?.get?.(memberId) === undefined) disposedLiveIds.add(memberId)
   }
   return disposedLiveIds
 }

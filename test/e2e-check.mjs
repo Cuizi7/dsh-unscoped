@@ -356,7 +356,7 @@ export default async function check({ page, context, baseUrl, dshHome }) {
   await sessionMenu.getByText(/删除会话|Delete session/).click()
   const deleteDialog = page.getByTestId('dsh-unscoped-delete-modal')
   await deleteDialog.waitFor({ state: 'visible', timeout: 5_000 })
-  await sessionMenu.waitFor({ state: 'hidden', timeout: 3_000 }).catch(() => {})
+  await page.locator('[role="menu"]').waitFor({ state: 'detached', timeout: 3_000 }).catch(() => {})
   for (const theme of ['light', 'dark']) {
     await setTheme(page, theme)
     await saveScreenshot(page, `delete-modal-${theme}.png`)
