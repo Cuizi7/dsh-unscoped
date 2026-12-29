@@ -103,12 +103,13 @@ export interface UnscopedStatusSummary {
 }
 
 export type StatusResponse =
-  | { readonly ok: true; readonly metaOnly: true; readonly rootDir: string; readonly rawRootDir: string }
+  | { readonly ok: true; readonly metaOnly: true; readonly rootDir: string; readonly rawRootDir: string; readonly homeDir: string }
   | {
       readonly ok: true
       readonly metaOnly?: false
       readonly rootDir: string
       readonly rawRootDir: string
+      readonly homeDir: string
       readonly summary: UnscopedStatusSummary
       readonly items: readonly ResidualDirItem[]
     }

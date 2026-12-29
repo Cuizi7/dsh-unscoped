@@ -33,7 +33,7 @@ export function DeleteSessionRowButton({ ctx, sessionId, statusStore, t }: any) 
           statusStore.requestDeleteSession(sessionId)
         }}
       >
-        <TrashIcon />
+        <TrashIcon size={14} />
       </button>
     </UnscopedTooltip>
   )
@@ -112,7 +112,7 @@ export function SessionDeleteConfirmDialog({ ctx, statusStore, t }: any) {
     >
       <div className="dsh-unscoped-modal-target">
         <strong>{target?.title ?? t('session.untitled')}</strong>
-        <code>{abbreviateHome(target?.cwd ?? '')}</code>
+        <code>{abbreviateHome(target?.cwd ?? '', snapshot.homeDir)}</code>
       </div>
       <p>{shared ? t('session.deleteConfirmShared') : t('session.deleteConfirmExclusive')}</p>
       {error && <p role="alert">{error}</p>}

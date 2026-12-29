@@ -9,14 +9,14 @@ function setup() {
 
 test('refreshMeta stores both canonical and raw roots and notifies', async () => {
   const old = globalThis.fetch
-  globalThis.fetch = async () => new Response(JSON.stringify({ rootDir: '/private/tmp/unscoped-sessions', rawRootDir: '/tmp/unscoped-sessions' }), { status: 200 })
-  try { const s = new UnscopedStatusStore(setup()); let n = 0; s.subscribe(() => n++); await s.refreshMeta(); assert.equal(s.getSnapshot().ownerAllowed, true); assert.deepEqual(s.getSnapshot().roots, ['/private/tmp/unscoped-sessions', '/tmp/unscoped-sessions']); assert.equal(n, 1) } finally { globalThis.fetch = old }
+  globalThis.fetch = async () => new Response(JSON.stringify({ rootDir: '/private/tmp/unscoped-sessions', rawRootDir: '/tmp/unscoped-sessions', homeDir: '/Users/alice' }), { status: 200 })
+  try { const s = new UnscopedStatusStore(setup()); let n = 0; s.subscribe(() => n++); await s.refreshMeta(); assert.equal(s.getSnapshot().ownerAllowed, true); assert.equal(s.getSnapshot().homeDir, '/Users/alice'); assert.deepEqual(s.getSnapshot().roots, ['/private/tmp/unscoped-sessions', '/tmp/unscoped-sessions']); assert.equal(n, 1) } finally { globalThis.fetch = old }
 })
 
 test('403 disables owner features', async () => {
   const old = globalThis.fetch
   globalThis.fetch = async () => new Response('', { status: 403 })
-  try { const s = new UnscopedStatusStore(setup()); await s.refreshMeta(); assert.deepEqual(s.getSnapshot(), { loaded: true, ownerAllowed: false, rootDir: '', roots: [], deleteRequest: null }) } finally { globalThis.fetch = old }
+  try { const s = new UnscopedStatusStore(setup()); await s.refreshMeta(); assert.deepEqual(s.getSnapshot(), { loaded: true, ownerAllowed: false, rootDir: '', homeDir: '', roots: [], deleteRequest: null }) } finally { globalThis.fetch = old }
 })
 
 test('managed and shared session checks ignore side and subagent rows', () => {

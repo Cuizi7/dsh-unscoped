@@ -2,15 +2,19 @@ import {
   CLEANUP_PATH,
   DELETE_SESSION_PATH,
   STATUS_PATH,
+  type CleanupResponse,
+  type StatusResponse,
   findManagedChildDirName,
   isDirectChildOfUnscopedRoot,
 } from './shared.js'
 
 type DeleteRequest = { readonly sessionId: string }
+export type FullStatus = Exclude<StatusResponse, { metaOnly: true }>
 export type UnscopedStatusSnapshot = {
   readonly loaded: boolean
   readonly ownerAllowed: boolean
   readonly rootDir: string
+  readonly homeDir: string
   readonly roots: readonly string[]
   readonly deleteRequest: DeleteRequest | null
 }
@@ -20,6 +24,7 @@ export class UnscopedStatusStore {
     loaded: false,
     ownerAllowed: true,
     rootDir: '',
+    homeDir: '',
     roots: [],
     deleteRequest: null,
   }
@@ -44,13 +49,13 @@ export class UnscopedStatusStore {
   async refreshMeta(): Promise<void> {
     const response = await fetch(`${STATUS_PATH}?metaOnly=1`, { credentials: 'same-origin' })
     if (response.status === 403) {
-      this.update({ loaded: true, ownerAllowed: false, roots: [] })
+      this.update({ loaded: true, ownerAllowed: false, rootDir: '', homeDir: '', roots: [] })
       return
     }
     if (!response.ok) throw new Error(`Status request failed (${response.status})`)
-    const body = await response.json() as { rootDir?: unknown; rawRootDir?: unknown }
+    const body = await response.json() as StatusResponse
     const roots = [...new Set([body.rootDir, body.rawRootDir].filter((value): value is string => typeof value === 'string'))]
-    this.update({ loaded: true, ownerAllowed: true, rootDir: typeof body.rootDir === 'string' ? body.rootDir : '', roots })
+    this.update({ loaded: true, ownerAllowed: true, rootDir: body.rootDir, homeDir: body.homeDir, roots })
   }
 
   resolveSessionCwd(sessionId: string): string | undefined {
@@ -101,13 +106,13 @@ export class UnscopedStatusStore {
     return response.json()
   }
 
-  async fetchFullStatus(): Promise<any> {
+  async fetchFullStatus(): Promise<FullStatus> {
     const response = await fetch(STATUS_PATH, { credentials: 'same-origin' })
     if (!response.ok) throw new Error(`Status request failed (${response.status})`)
     return response.json()
   }
 
-  async cleanupDirs(dirNames: readonly string[]): Promise<unknown> {
+  async cleanupDirs(dirNames: readonly string[]): Promise<CleanupResponse> {
     const response = await fetch(CLEANUP_PATH, {
       method: 'POST',
       credentials: 'same-origin',

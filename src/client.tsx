@@ -10,7 +10,14 @@ import { installUngroupedMenu } from './ungrouped-menu.js'
 export const inject = ['slots', 'locale', 'sessions', 'workspaces', 'uiWorkspace', 'contextMenus']
 
 export function apply(ctx: Record<string, any>): void {
-  const controller = new UnscopedDraftController({ sessions: ctx.sessions, workspaces: ctx.workspaces, uiWorkspace: ctx.uiWorkspace })
+  const t = ctx.locale.bind(LOCALE_NS)
+  const controller = new UnscopedDraftController({
+    sessions: ctx.sessions,
+    workspaces: ctx.workspaces,
+    uiWorkspace: ctx.uiWorkspace,
+    t,
+    onNotifyError: (msg) => ctx.contextMenus?.notify?.(msg),
+  })
   const statusStore = new UnscopedStatusStore(ctx.sessions)
   const directoryFlowSource = {
     getSnapshot: () => (ctx.slots.entries?.('sidebar.workspaces.directoryFlow')?.length ?? 0) > 0,

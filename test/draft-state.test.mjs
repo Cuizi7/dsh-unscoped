@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { UnscopedDraftController } from '../lib/draft-state.js'
+import { zh } from '../lib/locales.js'
 
 function createFakeClientEnv() {
   const sessionMap = new Map()
@@ -495,9 +496,13 @@ test('Final Review regressions: blank-to-blank carrier switch (#1), sidebar non-
   // #10: Zero-workspace fallback must NOT call materialize to create an empty dir + inert session
   const emptyEnv = createFakeClientEnv()
   emptyEnv.workspacesSnapshot.items.length = 0
-  const emptyCtrl = new UnscopedDraftController(emptyEnv)
+  const notices = []
+  const emptyCtrl = new UnscopedDraftController({
+    ...emptyEnv, t: key => zh[key], onNotifyError: message => notices.push(message),
+  })
   await emptyCtrl.activateUnscoped(undefined)
   assert.equal(emptyEnv.fetchCalls.length, 0)
+  assert.deepEqual(notices, [zh['error.addWorkspaceFirst']])
   emptyCtrl.dispose()
 
   ctrl.dispose()
@@ -537,6 +542,14 @@ test('HTTP before catalog notification waits before retain, ignores unrelated up
   assert.equal(carrier.prompt, original.prompt)
   ctrl.dispose()
   assert.equal(env.fetchCalls.length, 1)
+})
+
+test('client materialization and sync failures use the selected locale', async () => {
+  const { ctrl, env, carrier } = await pendingDraft({ t: key => zh[key], listSyncTimeoutMs: 5 })
+  await assert.rejects(carrier.prompt([], 'queue'), { message: zh['error.syncTimeout'] })
+  env.setFetchHandler(async () => new Response('', { status: 503 }))
+  await assert.rejects(carrier.prompt([], 'queue'), { message: `${zh['error.materializeFailed']} (HTTP 503)` })
+  ctrl.dispose()
 })
 
 test('catalog timeout rejects for failSink, abandons echo and retries the same session', async () => {

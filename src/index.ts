@@ -142,10 +142,10 @@ export function apply(ctx: Record<string, any>, config?: UnscopedHostConfig): vo
     throw new TypeError(`${PLUGIN_NAME}: config.rootDir must be a string when provided`)
   }
 
-  const enqueueLifecycleOp = createSerialQueue()
+  const withLifecycleLock = createSerialQueue()
   registerOwnerRoute(ctx, {
     path: MATERIALIZE_PATH, method: 'POST',
-    run: body => executeMaterializeOrRestore(ctx, config, body),
+    run: body => withLifecycleLock(() => executeMaterializeOrRestore(ctx, config, body)),
   })
   registerOwnerRoute(ctx, {
     path: STATUS_PATH, method: 'GET',
@@ -153,10 +153,10 @@ export function apply(ctx: Record<string, any>, config?: UnscopedHostConfig): vo
   })
   registerOwnerRoute(ctx, {
     path: DELETE_SESSION_PATH, method: 'POST',
-    run: body => enqueueLifecycleOp(() => executeDeleteSession(ctx, config, body)),
+    run: body => withLifecycleLock(() => executeDeleteSession(ctx, config, body)),
   })
   registerOwnerRoute(ctx, {
     path: CLEANUP_PATH, method: 'POST',
-    run: body => enqueueLifecycleOp(() => executeCleanupDirs(ctx, config, body)),
+    run: body => withLifecycleLock(() => executeCleanupDirs(ctx, config, body)),
   })
 }

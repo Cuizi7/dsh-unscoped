@@ -1,3 +1,4 @@
+import { en, type LocaleKey } from './locales.js'
 import {
   DELETE_SESSION_PATH,
   MATERIALIZE_PATH,
@@ -48,6 +49,7 @@ export interface DraftControllerDeps {
   }
   readonly listSyncTimeoutMs?: number
   readonly onNotifyError?: (message: string) => void
+  readonly t?: (key: LocaleKey) => string
   readonly fetchImpl?: typeof fetch
 }
 
@@ -233,15 +235,14 @@ export class UnscopedDraftController {
     }
   }
 
+  private t(key: LocaleKey): string {
+    return this.deps.t?.(key) ?? en[key]
+  }
+
   async activateUnscoped(currentSessionId?: string): Promise<void> {
     if (this.disposed || this.inFlightMaterialize) return
     const wsSnapshot = this.deps.workspaces.list.getSnapshot()
     const targetCarrier = currentSessionId ?? this.activeSessionId
-
-    if (wsSnapshot.items.length === 0 && !targetCarrier) {
-      this.deps.onNotifyError?.('Add a workspace first to start an unscoped session.')
-      return
-    }
 
     if (targetCarrier && this.isSessionBlank(targetCarrier)) {
       this.bindCarrierSession(targetCarrier)
@@ -254,7 +255,9 @@ export class UnscopedDraftController {
     }
 
     const firstWorkspaceId = wsSnapshot.items[0]?.workspaceId
-    if (firstWorkspaceId) {
+    if (!firstWorkspaceId) {
+      this.deps.onNotifyError?.(this.t('error.addWorkspaceFirst'))
+    } else {
       this.pendingInheritUnscoped = true
       await this.deps.uiWorkspace.openWorkspace(firstWorkspaceId, (sid) => {
         if (this.disposed || this.inFlightMaterialize) return
@@ -329,7 +332,7 @@ export class UnscopedDraftController {
     const list = this.deps.sessions.list
     const present = () => list.getSnapshot().byId[sessionId] !== undefined
     signal.throwIfAborted()
-    if (this.disposed) throw new Error('Draft controller disposed')
+    if (this.disposed) throw new Error(this.t('error.syncAborted'))
     if (present() || typeof list.subscribe !== 'function') return
 
     let unsubscribe: (() => void) | undefined
@@ -338,10 +341,10 @@ export class UnscopedDraftController {
     let abort: () => void
     try {
       await new Promise<void>((resolve, reject) => {
-        abort = () => reject(new Error('Session sync aborted'))
+        abort = () => reject(new Error(this.t('error.syncAborted')))
         signal.addEventListener('abort', abort, { once: true })
         timer = setTimeout(() => reject(new Error(
-          'Timed out waiting for new session to sync. Check your connection and try again.',
+          this.t('error.syncTimeout'),
         )), this.deps.listSyncTimeoutMs ?? 8_000)
         const check = () => { if (present()) resolve() }
         unsubscribe = subscribe(check)
@@ -435,7 +438,7 @@ export class UnscopedDraftController {
       body = null
     }
     if (!response.ok || !body?.ok) {
-      throw new Error(body?.message ?? `HTTP ${response.status}`)
+      throw new Error(body?.message ?? `${this.t('error.materializeFailed')} (HTTP ${response.status})`)
     }
     return body as MaterializeResponse
   }
@@ -489,7 +492,7 @@ export class UnscopedDraftController {
 
       if (this.inFlightMaterialize) {
         recorded?.handle.abandon()
-        throw new Error('Unscoped session creation is already in progress')
+        throw new Error(this.t('error.materializing'))
       }
 
       const cancellation = new AbortController()
@@ -520,7 +523,7 @@ export class UnscopedDraftController {
           signal,
         )
         if (mat.mode !== 'materialize') {
-          throw new Error('Unexpected materialize response mode')
+          throw new Error(this.t('error.materializeFailed'))
         }
 
         this.pendingMaterialized = { carrierSessionId: sessionId, sessionId: mat.sessionId, cwd: mat.cwd }
@@ -542,7 +545,7 @@ export class UnscopedDraftController {
         const targetSession =
           retainedRef?.binding?.session ?? this.deps.sessions.binding(mat.sessionId)?.session
         if (!targetSession) {
-          throw new Error(`Target session "${mat.sessionId}" binding unavailable`)
+          throw new Error(`${this.t('error.bindingUnavailable')} (${mat.sessionId})`)
         }
 
         let switched = false
@@ -590,7 +593,7 @@ export class UnscopedDraftController {
         this.promptingTarget = true
         const result = await targetSession.prompt(rewrittenContent, mode, signal, targetSub?.requestId)
         if (!result?.ok) {
-          throw new Error(result?.error?.message || result?.error?.code || 'Failed to send message')
+          throw new Error(result?.error?.message || result?.error?.code || this.t('error.sendFailed'))
         }
         commitSwitchAndClearSource()
         return result

@@ -199,6 +199,8 @@ export default async function check({ page, context, baseUrl, dshHome }) {
     })
     assert.notEqual(metrics.bg, 'rgba(0, 0, 0, 0)', `Menu background must be opaque in ${theme} theme`)
     assert.equal(metrics.rightOverflow, false, `Menu must not overflow viewport in ${theme} theme`)
+    const [menuBox, chipBox] = await Promise.all([menu.boundingBox(), heroChip.boundingBox()])
+    assert.ok(menuBox && chipBox && Math.abs(menuBox.x - chipBox.x) < 80, `Menu must align with the chip in ${theme} theme`)
     await saveScreenshot(page, `hero-menu-${theme}.png`)
   }
   await setTheme(page, 'light')
@@ -456,7 +458,16 @@ export default async function check({ page, context, baseUrl, dshHome }) {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.waitForFunction(() => {
     const el = document.querySelector('[data-testid="dsh-unscoped-settings-panel"]')
-    return Boolean(el && el.clientWidth >= 180 && el.scrollWidth <= el.clientWidth + 1)
+    return Boolean(el && el.clientWidth >= 180 && el.clientWidth <= window.innerWidth && el.scrollWidth <= el.clientWidth + 1)
+  }, null, { timeout: 5_000 })
+  const drawerToggle = page.locator('[role="dialog"] [data-sidebar-toggle]')
+  if (await drawerToggle.isVisible()) await page.keyboard.press('Escape')
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="dsh-unscoped-settings-panel"]')
+    const toggle = document.querySelector('[data-sidebar-toggle]')
+    if (!el || (toggle && toggle.getBoundingClientRect().right > 0)) return false
+    const rect = el.getBoundingClientRect()
+    return el.contains(document.elementFromPoint(rect.left + 12, rect.top + 12))
   }, null, { timeout: 5_000 })
   await saveScreenshot(page, 'settings-cleanup-mobile-390.png')
   await page.setViewportSize({ width: 1440, height: 900 })
@@ -479,6 +490,8 @@ export default async function check({ page, context, baseUrl, dshHome }) {
   assert.equal(finalStatus.summary.archivedDirCount, 0)
 
   // 12. Verify Plugins panel shows "无工作区会话" / "Unscoped sessions" with a decoded SVG icon
+  const expand = page.locator('[data-sidebar-toggle][aria-label="打开侧边栏"], [data-sidebar-toggle][aria-label="Open sidebar"]')
+  if (await expand.isVisible()) await expand.click()
   const pluginsNav = page.getByRole('button', { name: /^(插件|Plugins)$/ }).first()
   await pluginsNav.waitFor({ state: 'visible', timeout: 8_000 })
   await runWithDialogsCleared(page, () => pluginsNav.click())

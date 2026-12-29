@@ -1,4 +1,5 @@
 import { lstat, opendir, readdir, realpath, rm } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { resolveUnscopedRootDir } from './allocator.js'
 import { getService, type UnscopedHostConfig } from './materialize.js'
@@ -159,18 +160,13 @@ async function isSessionPositivelyBlank(ctx: Context, header: Header, listedSess
     }
   }
 
-  let cached: any
+  if (typeof query?.observeSession !== 'function') return false
   try {
-    cached = getService(ctx, 'sessionProjections')?.getProjectionsFromCache?.(header, ['sessionListMetadata'])
-    const blank = cached?.values?.sessionListMetadata?.blank
-    if (blank === false) return false
-    if (blank === true && typeof query?.observeSession !== 'function') return true
+    const cached = getService(ctx, 'sessionProjections')?.getProjectionsFromCache?.(header, ['sessionListMetadata'])
+    if (cached?.values?.sessionListMetadata?.blank === false) return false
   } catch {
     // A cache read failure still permits direct read-only observation.
   }
-  if (cached?.values?.sessionListMetadata?.blank === false) return false
-  if (cached?.values?.sessionListMetadata?.blank === true && typeof query?.observeSession !== 'function') return true
-  if (typeof query?.observeSession !== 'function') return false
   let obs
   try {
     obs = await query.observeSession(header.id, { projectionMode: 'none' })
@@ -235,19 +231,21 @@ async function disposeLiveAgentByEffect(ctx: Context, memberId: string): Promise
   try { addFiber(sessionController?.ctx?.fiber) } catch { /* optional context chain */ }
   try { addFiber(agentLoop?.ctx?.fiber) } catch { /* optional context chain */ }
 
-  const lifecycleLabel = `agentLoop.lifecycle(${memberId})`
-  const scopeLabel = `agentLoop.scope(${memberId})`
-  const lifecycle = fibers.map((fiber) => findEffectWrapper(fiber, lifecycleLabel)).find(Boolean)
-  const scope = fibers.map((fiber) => findEffectWrapper(fiber, scopeLabel)).find(Boolean)
-  if (!lifecycle && !scope) return false
-  if (lifecycle) await lifecycle()
   const agents = getService(ctx, 'agents')
-  const remainingScope = fibers.map((fiber) => findEffectWrapper(fiber, scopeLabel)).find(Boolean)
-  if (lifecycle) {
-    if (remainingScope) await remainingScope()
-  } else if (scope) {
-    await scope()
+  const invoked = new Set<Function>()
+  for (const kind of ['lifecycle', 'scope']) {
+    const label = `agentLoop.${kind}(${memberId})`
+    const wrapper = fibers.map(fiber => findEffectWrapper(fiber, label)).find(Boolean)
+    if (!wrapper || invoked.has(wrapper)) continue
+    invoked.add(wrapper)
+    await wrapper()
+    if (!agents?.get?.(memberId)) return true
   }
+  const agent = agents?.get?.(memberId)
+  if (!agent) return false
+  const owner = typeof agent.scope?.dispose === 'function' ? agent.scope : agent
+  const dispose = owner.dispose
+  if (typeof dispose === 'function' && !invoked.has(dispose)) await dispose.call(owner)
   return agents?.get?.(memberId) === undefined
 }
 
@@ -277,17 +275,7 @@ async function releaseLiveDeletionTree(ctx: Context, catalog: Catalog, rootId: s
     const liveAgent = agents?.get?.(memberId)
     const liveSessionEntry = getService(ctx, 'sessions')?.get?.(memberId)
     if (!liveAgent && !liveSessionEntry) continue
-    if (await disposeLiveAgentByEffect(ctx, memberId)) {
-      disposedLiveIds.add(memberId)
-      continue
-    }
-    if (!liveAgent) continue
-    if (typeof liveAgent.scope?.dispose === 'function') {
-      await liveAgent.scope.dispose()
-    } else if (typeof liveAgent.dispose === 'function') {
-      await liveAgent.dispose()
-    }
-    if (agents?.get?.(memberId) === undefined) disposedLiveIds.add(memberId)
+    if (await disposeLiveAgentByEffect(ctx, memberId)) disposedLiveIds.add(memberId)
   }
   return disposedLiveIds
 }
@@ -375,7 +363,8 @@ export async function executeStatusQuery(
 ): Promise<{ status: number; body: StatusResponse }> {
   const root = await resolveRoot(config, options)
   const { rootDir, rawRootDir } = root
-  if (options.metaOnly) return { status: 200, body: { ok: true, metaOnly: true, rootDir, rawRootDir } }
+  const homeDir = os.homedir()
+  if (options.metaOnly) return { status: 200, body: { ok: true, metaOnly: true, rootDir, rawRootDir, homeDir } }
   const summary = {
     activeDirCount: 0, archivedDirCount: 0, abandonedBlankDirCount: 0, orphanDirCount: 0, reclaimableBytes: 0,
   }
@@ -403,7 +392,7 @@ export async function executeStatusQuery(
     }
     items.sort((a, b) => b.mtimeMs - a.mtimeMs)
   }
-  return { status: 200, body: { ok: true, rootDir, rawRootDir, summary, items } }
+  return { status: 200, body: { ok: true, rootDir, rawRootDir, homeDir, summary, items } }
 }
 
 async function statIfPresent(file: string) {

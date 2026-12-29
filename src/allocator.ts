@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { chmod, mkdir, realpath, stat } from 'node:fs/promises'
+import { chmod, lstat, mkdir, realpath } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -55,9 +55,9 @@ export function formatSessionDirName(now: Date, hex6: string): string {
 async function ensureRootDir(root: string): Promise<void> {
   let existed = true
   try {
-    const info = await stat(root)
-    if (!info.isDirectory()) {
-      throw new Error(`Unscoped sessions root "${root}" exists and is not a directory`)
+    const info = await lstat(root)
+    if (info.isSymbolicLink() || !info.isDirectory()) {
+      throw new Error(`Unscoped sessions root "${root}" exists and is not a real directory`)
     }
   } catch (err: unknown) {
     if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err

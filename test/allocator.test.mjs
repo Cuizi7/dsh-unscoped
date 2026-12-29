@@ -29,6 +29,17 @@ test('formatSessionDirName emits local YYYYMMDD-HHmmss-<6hex>', () => {
   assert.equal(formatSessionDirName(dt, 'A3F91C'), '20261228-143509-a3f91c')
 })
 
+test('allocation rejects a symlinked root without creating children at its destination', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'unscoped-alloc-'))
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
+  const rootDir = path.join(tmp, 'link')
+  fs.symlinkSync(tmp, rootDir, 'dir')
+  await assert.rejects(allocateUnscopedSessionDir({ rootDir }), {
+    message: `Unscoped sessions root "${rootDir}" exists and is not a real directory`,
+  })
+  assert.deepEqual(fs.readdirSync(tmp), ['link'])
+})
+
 test('allocateUnscopedSessionDir creates 0700 root and child, canonicalizes path, and retries on EEXIST', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'unscoped-alloc-'))
   try {

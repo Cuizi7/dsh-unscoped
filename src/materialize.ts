@@ -245,10 +245,13 @@ function isAgentSessionBlank(ctx: Record<string, any>, agent: any): boolean {
   return false
 }
 
-async function reusableTarget(ctx: Record<string, any>, config: UnscopedHostConfig | undefined, sessionId: string) {
+async function reusableTarget(
+  ctx: Record<string, any>, config: UnscopedHostConfig | undefined, sessionId: string, requestedPreset?: string,
+) {
   const rawRoot = resolveUnscopedRootDir(config?.rootDir)
   const root = await realpath(rawRoot).catch(() => rawRoot)
   const agent = await resolveLiveAgent(ctx, sessionId)
+  if ((agent?.session?.header?.agentPreset ?? undefined) !== (requestedPreset ?? undefined)) return
   const cwd: string | undefined = agent?.session?.header?.cwd
   if (!cwd || !isDirectChildOfUnscopedRoot(cwd, [root, rawRoot])) return
   const dir = path.normalize(cwd).replace(/[\\/]+$/, '')
@@ -389,7 +392,7 @@ export async function executeMaterializeOrRestore(
   }
 
   const existing = req.reuseSessionId
-    ? await reusableTarget(ctx, config, req.reuseSessionId)
+    ? await reusableTarget(ctx, config, req.reuseSessionId, req.agentPreset)
     : undefined
   const sessionController = getService(ctx, 'sessionController')
   if (!existing && typeof sessionController?.create !== 'function') {

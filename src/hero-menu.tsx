@@ -12,7 +12,12 @@ import {
 import { createPortal } from 'react-dom'
 import type { UnscopedDraftController } from './draft-state.js'
 import {
+  CheckIcon,
   CircleDetachSvg,
+  CloseIcon,
+  FolderIcon,
+  PlusIcon,
+  SearchIcon,
   UnscopedButton,
   UnscopedMenu,
   UnscopedModal,
@@ -97,80 +102,6 @@ function matchesQuery(title: string, pathStr: string, rawQuery: string): boolean
   return terms.every((term) => tLower.includes(term) || pLower.includes(term))
 }
 
-function FolderSvg() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path
-        d="M2.2 4.3C2.2 3.58 2.78 3 3.5 3H6.15C6.52 3 6.87 3.16 7.11 3.44L7.78 4.2H12.5C13.22 4.2 13.8 4.78 13.8 5.5V11.7C13.8 12.42 13.22 13 12.5 13H3.5C2.78 13 2.2 12.42 2.2 11.7V4.3Z"
-        stroke="currentColor"
-        strokeWidth="1.25"
-        strokeLinejoin="round"
-      />
-    </svg>
-  )
-}
-
-function PlusSvg() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path
-        d="M8 3.25V12.75M3.25 8H12.75"
-        stroke="currentColor"
-        strokeWidth="1.35"
-        strokeLinecap="round"
-      />
-    </svg>
-  )
-}
-
-function CrossSvg() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path
-        d="M4.3 4.3L11.7 11.7M11.7 4.3L4.3 11.7"
-        stroke="currentColor"
-        strokeWidth="1.35"
-        strokeLinecap="round"
-      />
-    </svg>
-  )
-}
-
-function CheckSvg() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path
-        d="M3.2 8.4L6.4 11.6L12.8 4.6"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  )
-}
-
-function SearchSvg() {
-  return (
-    <svg
-      className="dsh-unscoped-search-icon"
-      width="14"
-      height="14"
-      viewBox="0 0 16 16"
-      fill="none"
-      aria-hidden="true"
-    >
-      <circle cx="7.1" cy="7.1" r="4.3" stroke="currentColor" strokeWidth="1.3" />
-      <path
-        d="M10.4 10.4L13.4 13.4"
-        stroke="currentColor"
-        strokeWidth="1.3"
-        strokeLinecap="round"
-      />
-    </svg>
-  )
-}
-
 function isPointInsideRect(x: number, y: number, rect: DOMRect): boolean {
   return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
 }
@@ -216,7 +147,6 @@ export function HeroUnscopedWorkspaceSlot({
   )
   const [highlightIdx, setHighlightIdx] = useState<number>(-1)
 
-  const menuRef = useRef<HTMLDivElement>(null)
   const detachBtnRef = useRef<HTMLButtonElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null)
@@ -444,7 +374,9 @@ export function HeroUnscopedWorkspaceSlot({
     } finally { setPickingFolder(false) }
   }, [createWorkspace, controller, onPick, t])
 
-  const totalNavigable = filteredWorkspaces.length + 2
+  const footerCount = directoryFlowAvailable ? 2 : 1
+  const totalNavigable = filteredWorkspaces.length + footerCount
+  const unscopedIdx = filteredWorkspaces.length + (directoryFlowAvailable ? 1 : 0)
 
   const handleMenuKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLElement>) => {
@@ -463,15 +395,17 @@ export function HeroUnscopedWorkspaceSlot({
         event.preventDefault()
         if (idx < filteredWorkspaces.length) {
           handleRealWorkspacePick(filteredWorkspaces[idx].id)
-        } else if (idx === filteredWorkspaces.length) {
-          handleOpenAddWorkspace()
-        } else {
+        } else if (idx === unscopedIdx) {
           handleActivateUnscoped()
+        } else if (directoryFlowAvailable && idx === filteredWorkspaces.length) {
+          handleOpenAddWorkspace()
         }
       }
     },
     [
       totalNavigable,
+      unscopedIdx,
+      directoryFlowAvailable,
       highlightIdx,
       filteredWorkspaces,
       handleRealWorkspacePick,
@@ -531,117 +465,114 @@ export function HeroUnscopedWorkspaceSlot({
         anchorRef={anchorRef}
         open={open}
         onClose={onClose}
-        menuRef={menuRef}
-        autoFocusRef={searchInputRef}
+        autoFocusRef={typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches ? undefined : searchInputRef}
         data-testid="dsh-unscoped-menu"
         onKeyDown={handleMenuKeyDown}
-      >
-            {showSearch && (
-              <div className="dsh-unscoped-search-wrap">
-                <SearchSvg />
-                <input
-                  ref={searchInputRef}
-                  type="text"
-                  className="dsh-unscoped-search-input"
-                  placeholder={t('menu.search')}
-                  aria-label={t('menu.search')}
-                  value={query}
-                  onChange={(e) => {
-                    const nextQuery = e.target.value
-                    setQuery(nextQuery)
-                    const anyMatch = listedWorkspaces.some((row) =>
-                      matchesQuery(row.title, row.path, nextQuery),
-                    )
-                    setHighlightIdx(anyMatch ? 0 : -1)
-                  }}
-                />
-              </div>
-            )}
+        search={showSearch ? (
+          <div className="dsh-unscoped-search-wrap">
+            <SearchIcon />
+            <input
+              ref={searchInputRef}
+              type="text"
+              className="dsh-unscoped-search-input"
+              placeholder={t('menu.search')}
+              aria-label={t('menu.search')}
+              value={query}
+              onChange={(e) => {
+                const nextQuery = e.target.value
+                setQuery(nextQuery)
+                const anyMatch = listedWorkspaces.some((row) =>
+                  matchesQuery(row.title, row.path, nextQuery),
+                )
+                setHighlightIdx(anyMatch ? 0 : -1)
+              }}
+            />
+          </div>
+        ) : null}
+        footer={
+          <>
+            {directoryFlowAvailable && <button
+              type="button"
+              role="menuitem"
+              data-testid="dsh-unscoped-add-workspace"
+              data-highlighted={
+                highlightIdx === filteredWorkspaces.length ? 'true' : undefined
+              }
+              className="dsh-unscoped-item"
+              onPointerEnter={() => setHighlightIdx(filteredWorkspaces.length)}
+              onClick={handleOpenAddWorkspace}
+            >
+              <span className="dsh-unscoped-item-icon">
+                <PlusIcon />
+              </span>
+              <span className="dsh-unscoped-item-label">
+                <span className="dsh-unscoped-item-title">{t('menu.addWorkspace')}</span>
+              </span>
+            </button>}
 
-            <div className="dsh-unscoped-list">
-              {workspaces.length > 0 && filteredWorkspaces.length === 0 ? (
-                <div className="dsh-unscoped-empty">{t('menu.noResults')}</div>
-              ) : (
-                filteredWorkspaces.map((ws, idx) => {
-                  const isSelected = !unscopedActive && selectedId === ws.id
-                  return (
-                    <button
-                      key={ws.id}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={isSelected ? 'true' : 'false'}
-                      data-testid="dsh-unscoped-workspace-item"
-                      data-highlighted={highlightIdx === idx ? 'true' : undefined}
-                      className="dsh-unscoped-item"
-                      title={ws.path}
-                      onPointerEnter={() => setHighlightIdx(idx)}
-                      onClick={() => handleRealWorkspacePick(ws.id)}
-                    >
-                      <span className="dsh-unscoped-item-icon">
-                        <FolderSvg />
-                      </span>
-                      <span className="dsh-unscoped-item-label">
-                        <span className="dsh-unscoped-item-title">{ws.title}</span>
-                        {ws.suffix !== undefined && (
-                          <span className="dsh-unscoped-item-suffix">{ws.suffix}</span>
-                        )}
-                      </span>
-                      {isSelected && (
-                        <span className="dsh-unscoped-item-check">
-                          <CheckSvg />
-                        </span>
-                      )}
-                    </button>
-                  )
-                })
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={unscopedActive ? 'true' : 'false'}
+              data-testid="dsh-unscoped-menu-item"
+              data-highlighted={
+                highlightIdx === unscopedIdx ? 'true' : undefined
+              }
+              className="dsh-unscoped-item"
+              onPointerEnter={() => setHighlightIdx(unscopedIdx)}
+              onClick={handleActivateUnscoped}
+            >
+              <span className="dsh-unscoped-item-icon">
+                <CloseIcon />
+              </span>
+              <span className="dsh-unscoped-item-label">
+                <span className="dsh-unscoped-item-title">{t('menu.dontUseWorkspace')}</span>
+              </span>
+              {unscopedActive && (
+                <span className="dsh-unscoped-item-check">
+                  <CheckIcon />
+                </span>
               )}
-            </div>
-
-            <div className="dsh-unscoped-footer">
-              {directoryFlowAvailable && <button
-                type="button"
-                role="menuitem"
-                data-testid="dsh-unscoped-add-workspace"
-                data-highlighted={
-                  highlightIdx === filteredWorkspaces.length ? 'true' : undefined
-                }
-                className="dsh-unscoped-item"
-                onPointerEnter={() => setHighlightIdx(filteredWorkspaces.length)}
-                onClick={handleOpenAddWorkspace}
-              >
-                <span className="dsh-unscoped-item-icon">
-                  <PlusSvg />
-                </span>
-                <span className="dsh-unscoped-item-label">
-                  <span className="dsh-unscoped-item-title">{t('menu.addWorkspace')}</span>
-                </span>
-              </button>}
-
+            </button>
+          </>
+        }
+      >
+        {workspaces.length > 0 && filteredWorkspaces.length === 0 ? (
+          <div className="dsh-unscoped-empty">{t('menu.noResults')}</div>
+        ) : (
+          filteredWorkspaces.map((ws, idx) => {
+            const isSelected = !unscopedActive && selectedId === ws.id
+            return (
               <button
+                key={ws.id}
                 type="button"
                 role="menuitemradio"
-                aria-checked={unscopedActive ? 'true' : 'false'}
-                data-testid="dsh-unscoped-menu-item"
-                data-highlighted={
-                  highlightIdx === filteredWorkspaces.length + 1 ? 'true' : undefined
-                }
+                aria-checked={isSelected ? 'true' : 'false'}
+                data-testid="dsh-unscoped-workspace-item"
+                data-highlighted={highlightIdx === idx ? 'true' : undefined}
                 className="dsh-unscoped-item"
-                onPointerEnter={() => setHighlightIdx(filteredWorkspaces.length + 1)}
-                onClick={handleActivateUnscoped}
+                title={ws.path}
+                onPointerEnter={() => setHighlightIdx(idx)}
+                onClick={() => handleRealWorkspacePick(ws.id)}
               >
                 <span className="dsh-unscoped-item-icon">
-                  <CrossSvg />
+                  <FolderIcon />
                 </span>
                 <span className="dsh-unscoped-item-label">
-                  <span className="dsh-unscoped-item-title">{t('menu.dontUseWorkspace')}</span>
+                  <span className="dsh-unscoped-item-title">{ws.title}</span>
+                  {ws.suffix !== undefined && (
+                    <span className="dsh-unscoped-item-suffix">{ws.suffix}</span>
+                  )}
                 </span>
-                {unscopedActive && (
+                {isSelected && (
                   <span className="dsh-unscoped-item-check">
-                    <CheckSvg />
+                    <CheckIcon />
                   </span>
                 )}
               </button>
-            </div>
+            )
+          })
+        )}
       </UnscopedMenu>
 
       {directoryFlowAvailable && renderFactorySlot(

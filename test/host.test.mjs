@@ -21,7 +21,7 @@ function createFakeHost(dshHome) {
   function makeAgent(id, opts = {}) {
     const session = {
       id,
-      header: { id, cwd: opts.cwd ?? '/workspace/proj', origin: 'user' },
+      header: { id, cwd: opts.cwd ?? '/workspace/proj', origin: 'user', agentPreset: opts.agentPreset },
       planActive: Boolean(opts.planActive),
       permissionPreset: opts.permissionPreset ?? 'workspace-write',
     }
@@ -97,7 +97,7 @@ function createFakeHost(dshHome) {
     async create(req) {
       createCalls.push(req)
       const sessionId = `session-unscoped-${++mintedSeq}`
-      makeAgent(sessionId, { cwd: req.cwd })
+      makeAgent(sessionId, { cwd: req.cwd, agentPreset: req.agentPreset })
       return { sessionId, ...(req.agentPreset ? { agentPreset: req.agentPreset } : {}) }
     },
     async resolveAgent(sessionId) {
@@ -608,6 +608,23 @@ test('retry reuses only a proven blank direct directory, restages and syncs with
   assert.ok(fs.existsSync(first.cwd))
 })
 
+test('reuse mints a new session when the requested preset differs or is omitted', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-preset-'))
+  const host = createFakeHost(tmp)
+  t.after(() => { host.restoreEnv(); fs.rmSync(tmp, { recursive: true, force: true }) })
+  apply(host.ctx, {})
+  const send = (agentPreset, reuseSessionId) => host.invokeHttp({
+    peer: { role: 'owner' }, body: JSON.stringify({ agentPreset, reuseSessionId }),
+  })
+  const { json: first } = await send('standard')
+  for (const preset of ['other', undefined]) {
+    const { status, json } = await send(preset, first.sessionId)
+    assert.equal(status, 200)
+    assert.notEqual(json.sessionId, first.sessionId)
+    assert.equal(host.createCalls.at(-1).agentPreset, preset)
+  }
+})
+
 test('reuse falls back to fresh private directories for unsafe or unavailable targets', async t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-reuse-'))
   const host = createFakeHost(tmp)
@@ -672,7 +689,7 @@ test('lifecycle routes enforce owner, method, no-store, POST size and GET metada
   }
 })
 
-test('delete-session and cleanup share one queue across routes', async t => {
+test('delete-session, materialize and cleanup share one queue across routes', async t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-queue-'))
   const host = createFakeHost(tmp)
   t.after(() => { host.restoreEnv(); fs.rmSync(tmp, { recursive: true, force: true }) })
@@ -680,6 +697,11 @@ test('delete-session and cleanup share one queue across routes', async t => {
   const headers = ['a', 'b'].map(id => ({ id, cwd: path.join(root, id) }))
   for (const { cwd } of headers) fs.mkdirSync(cwd, { recursive: true })
   const order = []
+  const create = host.services.sessionController.create
+  host.services.sessionController.create = async req => {
+    order.push('create')
+    return create(req)
+  }
   host.services.sessionPersistence = { list: async () => headers }
   host.services.workspaceRegistry = {
     archivedSessionIds: ['b'],
@@ -694,8 +716,10 @@ test('delete-session and cleanup share one queue across routes', async t => {
   const post = (endpoint, req) => host.invokeHttp({
     url: '/dsh-unscoped/api/' + endpoint, peer: { role: 'owner' }, body: JSON.stringify(req),
   })
-  const results = await Promise.all([post('delete-session', { sessionId: 'a' }), post('cleanup', { dirNames: ['b'] })])
-  assert.deepEqual(results.map(r => r.status), [200, 200])
-  assert.deepEqual(order, ['start a', 'end a', 'start b', 'end b'])
-  assert.deepEqual(fs.readdirSync(root), [])
+  const results = await Promise.all([
+    post('delete-session', { sessionId: 'a' }), post('materialize', {}), post('cleanup', { dirNames: ['b'] }),
+  ])
+  assert.deepEqual(results.map(r => r.status), [200, 200, 200])
+  assert.deepEqual(order, ['start a', 'end a', 'create', 'start b', 'end b'])
+  assert.deepEqual(fs.readdirSync(root), [path.basename(results[1].json.cwd)])
 })

@@ -7,12 +7,13 @@ import {
   UnscopedModal,
   UnscopedTag,
 } from './ui-primitives.js'
-import type { UnscopedStatusStore } from './status-store.js'
+import type { FullStatus, UnscopedStatusStore } from './status-store.js'
+import type { ResidualDirItem } from './shared.js'
 
 type SettingsProps = {
   readonly view?: 'summary' | 'page'
   readonly statusStore: UnscopedStatusStore
-  readonly t: (key: string) => string
+  readonly t: (key: string, params?: Record<string, unknown>) => string
 }
 
 function kindKey(kind: string): string {
@@ -28,44 +29,49 @@ function kindTone(kind: string): 'warning' | 'info' | 'neutral' {
 }
 
 export function UnscopedSettingsPanel({ view, statusStore, t }: SettingsProps) {
-  const [data, setData] = useState<any>(null)
-  const [busy, setBusy] = useState(false)
-  const [targetDirs, setTargetDirs] = useState<any[] | null>(null)
+  const [data, setData] = useState<FullStatus | null>(null)
+  const [busy, setBusy] = useState(true)
+  const [targetDirs, setTargetDirs] = useState<readonly ResidualDirItem[] | null>(null)
   const [result, setResult] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
 
-  const refresh = async () => {
+  const updatePanel = async (action: 'refresh' | 'cleanup') => {
     setBusy(true)
+    setResult(null)
+    setError(null)
     try {
+      if (action === 'cleanup' && targetDirs) {
+        const { deletedDirs, skippedActiveDirs, failures } = await statusStore.cleanupDirs(targetDirs.map(item => item.dirName))
+        setTargetDirs(null)
+        const cleaned = t('settings.resultBanner', { count: deletedDirs.length })
+        if (failures.length) {
+          const details = failures.map(({ dirName, message }) => `${dirName}: ${message}`).join(' · ')
+          setError(`${cleaned} ${t('settings.cleanupFailed', { details })}`)
+        } else {
+          const skipped = skippedActiveDirs.length ? t('settings.skippedActive', { count: skippedActiveDirs.length }) : ''
+          setResult(`${cleaned} ${skipped}`.trim())
+        }
+      }
       setData(await statusStore.fetchFullStatus())
-      setResult(null)
     } catch (cause) {
-      setResult(cause instanceof Error ? cause.message : String(cause))
+      const message = cause instanceof Error ? cause.message : String(cause)
+      setError(previous => previous ? `${previous} ${message}` : message)
+      setTargetDirs(null)
     } finally {
       setBusy(false)
     }
   }
 
   useEffect(() => {
-    void refresh()
-  }, [])
+    if (view !== 'summary') void updatePanel('refresh')
+  }, [view, statusStore])
 
   if (view === 'summary') return <span>{t('settings.summary')}</span>
 
   const items = data?.items ?? []
-  const confirmCleanup = async () => {
-    if (!targetDirs) return
-    setBusy(true)
-    try {
-      await statusStore.cleanupDirs(targetDirs.map((item) => item.dirName))
-      setTargetDirs(null)
-      await refresh()
-      setResult(t('settings.resultBanner'))
-    } catch (cause) {
-      setResult(cause instanceof Error ? cause.message : String(cause))
-    } finally {
-      setBusy(false)
-    }
-  }
+  const sessionTitles = (item: ResidualDirItem) => item.sessions.length
+    ? item.sessions.map(session => session.title || t('session.untitled')).join(', ')
+    : t('settings.noLinkedSession')
 
   return (
     <div className="dsh-unscoped-settings" data-testid="dsh-unscoped-settings-panel">
@@ -75,7 +81,7 @@ export function UnscopedSettingsPanel({ view, statusStore, t }: SettingsProps) {
           {data && (
             <>
               <p className="dsh-unscoped-settings-root">
-                {t('settings.rootLabel')}: <code>{abbreviateHome(data.rootDir)}</code>
+                {t('settings.rootLabel')}: <code>{abbreviateHome(data.rootDir, data.homeDir ?? statusStore.getSnapshot().homeDir)}</code>
               </p>
               <p className="dsh-unscoped-settings-metrics">
                 {t('settings.activeCount')}: {data.summary.activeDirCount} ·{' '}
@@ -86,7 +92,7 @@ export function UnscopedSettingsPanel({ view, statusStore, t }: SettingsProps) {
           )}
         </div>
         <div className="dsh-unscoped-settings-toolbar">
-          <UnscopedButton size="sm" disabled={busy} onClick={() => void refresh()}>
+          <UnscopedButton size="sm" disabled={busy} onClick={() => void updatePanel('refresh')}>
             {t('settings.refresh')}
           </UnscopedButton>
           <UnscopedButton
@@ -100,12 +106,14 @@ export function UnscopedSettingsPanel({ view, statusStore, t }: SettingsProps) {
           </UnscopedButton>
         </div>
       </div>
+      {!data && busy && <div className="dsh-unscoped-settings-notice" role="status">{t('settings.loading')}</div>}
+      {error && <div className="dsh-unscoped-settings-notice" role="alert">{error}</div>}
       {result && <div className="dsh-unscoped-settings-notice" role="status">{result}</div>}
-      {items.length === 0 ? (
+      {data && (items.length === 0 ? (
         <div className="dsh-unscoped-settings-notice">{t('settings.empty')}</div>
       ) : (
         <div className="dsh-unscoped-settings-list">
-          {items.map((item: any) => (
+          {items.map(item => (
             <div
               key={item.dirName}
               className="dsh-unscoped-settings-row"
@@ -119,15 +127,16 @@ export function UnscopedSettingsPanel({ view, statusStore, t }: SettingsProps) {
                   <UnscopedTag tone={kindTone(item.kind)}>{t(kindKey(item.kind))}</UnscopedTag>
                 </div>
                 <div className="dsh-unscoped-settings-row-meta">
-                  {item.sessions?.length
-                    ? item.sessions.map((session: any) => session.title || t('session.untitled')).join(', ')
-                    : t('settings.noLinkedSession')}{' · '}
+                  {sessionTitles(item)}{' · '}
                   {item.fileCount}{' '}{t(item.truncated ? 'settings.filesCountTruncated' : 'settings.filesCount')}{' · '}
                   {formatBytes(item.bytes)}
+                  {Number.isFinite(item.mtimeMs) && item.mtimeMs > 0 &&
+                    <> · {t('settings.modified', { time: new Date(item.mtimeMs).toLocaleString() })}</>}
                 </div>
               </div>
               <UnscopedButton
                 size="sm"
+                disabled={busy}
                 data-testid="dsh-unscoped-cleanup-item"
                 onClick={() => setTargetDirs([item])}
               >
@@ -136,7 +145,7 @@ export function UnscopedSettingsPanel({ view, statusStore, t }: SettingsProps) {
             </div>
           ))}
         </div>
-      )}
+      ))}
       <UnscopedModal
         open={targetDirs !== null}
         tone="warning"
@@ -154,7 +163,7 @@ export function UnscopedSettingsPanel({ view, statusStore, t }: SettingsProps) {
               disabled={busy}
               data-testid="dsh-unscoped-cleanup-confirm-btn"
               data-modal-autofocus
-              onClick={() => void confirmCleanup()}
+              onClick={() => void updatePanel('cleanup')}
             >
               {busy ? t('settings.cleaning') : t('settings.confirmAction')}
             </UnscopedButton>
@@ -162,12 +171,23 @@ export function UnscopedSettingsPanel({ view, statusStore, t }: SettingsProps) {
         }
       >
         {targetDirs && (
-          <p>
-            {targetDirs.length} {t('settings.residualCount')} · {formatBytes(targetDirs.reduce((sum, item) => sum + item.bytes, 0))} {t('settings.reclaimableSize')}<br />
-            {targetDirs.some((item) => item.sessions?.length)
+          <>
+            <div className="dsh-unscoped-modal-target">
+              {targetDirs.length === 1 ? (
+                <>
+                  <code>{targetDirs[0].dirName}</code>
+                  <strong>{sessionTitles(targetDirs[0])}</strong>
+                </>
+              ) : t('settings.batchSummary', {
+                dirs: targetDirs.length,
+                sessions: targetDirs.reduce((sum, item) => sum + item.sessions.length, 0),
+                size: formatBytes(targetDirs.reduce((sum, item) => sum + item.bytes, 0)),
+              })}
+            </div>
+            <p>{targetDirs.some(item => item.sessions.length)
               ? t('settings.confirmWithSessionsDesc')
-              : t('settings.confirmOrphanDesc')}
-          </p>
+              : t('settings.confirmOrphanDesc')}</p>
+          </>
         )}
       </UnscopedModal>
     </div>

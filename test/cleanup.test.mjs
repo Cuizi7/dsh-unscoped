@@ -82,7 +82,7 @@ test('missing root is never created and metaOnly bypasses session enumeration', 
   f.dir('exists')
   f.services.sessionPersistence.list = () => { throw Error('scan') }
   assert.deepEqual((await f.status(true)).body, {
-    ok: true, metaOnly: true, rawRootDir: f.root, rootDir: fs.realpathSync(f.root),
+    ok: true, metaOnly: true, rawRootDir: f.root, rootDir: fs.realpathSync(f.root), homeDir: os.homedir(),
   })
 })
 
@@ -102,6 +102,7 @@ test('metaOnly canonicalizes a missing root through a symlinked DSH_HOME', async
 
 test('status separates active, mixed archived, proven blank and orphan with non-following sizes', async t => {
   const f = fixture(t)
+  f.services.sessionQuery.observeSession = async id => ({ events: ['b', 'old'].includes(id) ? [] : undefined })
   const shared = f.dir('archived')
   f.add('a', shared, { title: 'archived A' })
   f.archivedSessionIds.add('a')
@@ -119,6 +120,7 @@ test('status separates active, mixed archived, proven blank and orphan with non-
   fs.symlinkSync(f.tmp, path.join(shared, 'do-not-follow'))
   fs.utimesSync(shared, 1, 1)
   const { body } = await f.status()
+  assert.equal(body.homeDir, os.homedir())
   assert.deepEqual(body.summary, {
     activeDirCount: 4, archivedDirCount: 1, abandonedBlankDirCount: 1, orphanDirCount: 1, reclaimableBytes: 5,
   })
@@ -128,6 +130,17 @@ test('status separates active, mixed archived, proven blank and orphan with non-
   assert.equal(archived.sessions[1].blank, true)
   assert.equal(body.items.find(i => i.kind === 'orphan').fileCount, 1)
   assert.deepEqual((await f.cleanup(['nested', 'live-sub'])).body.skippedActiveDirs, ['nested', 'live-sub'])
+})
+
+test('a cached blank flag cannot authorize cold deletion without observation', async t => {
+  const f = fixture(t)
+  const cwd = f.dir('cached')
+  f.add('cached', cwd, { blank: true })
+  assert.deepEqual((await f.status()).body.items, [])
+  assert.deepEqual((await f.cleanup(['cached'])).body.skippedActiveDirs, ['cached'])
+  assert.equal((await f.remove('cached', { onlyIfBlank: true })).status, 409)
+  assert.deepEqual(f.deleted, [])
+  assert.ok(fs.existsSync(cwd))
 })
 
 test('cold cache misses require inspectable events and dispose every observation exactly once', async t => {
@@ -248,6 +261,19 @@ test('delete-session invokes Cordis agentLoop.lifecycle disposer rather than awa
   assert.equal((await f.remove('cordis-live')).body.directoryRemoved, true)
 })
 
+test('a Cordis wrapper also exposed as the agent scope disposer runs only once', async t => {
+  const f = fixture(t)
+  const header = f.add('live', f.dir('live'))
+  let calls = 0
+  const dispose = () => { calls++ }
+  dispose[Symbol.for('cordis.effect')] = { label: 'agentLoop.scope(live)' }
+  const agent = { session: { header }, scope: { dispose } }
+  f.services.agents = { get: () => agent }
+  f.services.agentLoop = { ctx: { fiber: { _disposables: [dispose] } } }
+  assert.equal((await f.remove('live')).status, 200)
+  assert.equal(calls, 1)
+})
+
 test('reject invalid requests, real projects, symlinks and traversal before deleting sessions', async t => {
   const f = fixture(t)
   const real = f.dir('real')
@@ -272,6 +298,7 @@ test('reject invalid requests, real projects, symlinks and traversal before dele
 
 test('cleanup revalidates archive status, deduplicates and removes linked sessions before disk', async t => {
   const f = fixture(t)
+  f.services.sessionQuery.observeSession = async id => ({ events: id === 'keep' ? [{ type: 'turn/start' }] : [] })
   const keep = f.dir('keep')
   f.add('keep', keep)
   f.archivedSessionIds.add('keep')
@@ -318,6 +345,7 @@ test('root symlinks fail closed for status and cleanup', async t => {
 test('cleanup rechecks siblings after each deletion when archive or blank state changes', async t => {
   for (const change of ['unarchive', 'turn']) {
     const f = fixture(t)
+    f.services.sessionQuery.observeSession = async () => ({ events: [] })
     const cwd = f.dir('shared')
     f.add('first', cwd)
     f.archivedSessionIds.add('first')

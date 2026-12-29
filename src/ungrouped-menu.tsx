@@ -70,10 +70,15 @@ export function UngroupedRowEnhancer({
     }
     let boundRow: HTMLElement | null = null
     let detachRow: (() => void) | null = null
+    let area: HTMLElement | null = null
     const sync = () => {
-      const row = document.querySelector<HTMLElement>(
-        '[data-sidebar-list-area] [data-row-key="workspace:"]',
-      )
+      if (!area) {
+        area = document.querySelector('[data-sidebar-list-area]')
+        if (!area) return
+        observer.disconnect()
+        observer.observe(area, { childList: true, subtree: true })
+      }
+      const row = area.querySelector<HTMLElement>('[data-row-key="workspace:"]')
       if (row === boundRow) return
       detachRow?.()
       detachRow = null
@@ -117,12 +122,10 @@ export function UngroupedRowEnhancer({
       }
       setPortalHost(row.querySelector<HTMLElement>(':scope > span:last-child'))
     }
-    sync()
     const observer = new MutationObserver(sync)
-    observer.observe(document.querySelector('#root') ?? document.body, {
-      childList: true,
-      subtree: true,
-    })
+    sync()
+    const root = document.querySelector('#root')
+    if (!area && root) observer.observe(root, { childList: true, subtree: true })
     return () => {
       observer.disconnect()
       detachRow?.()
