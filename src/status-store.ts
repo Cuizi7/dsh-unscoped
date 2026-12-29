@@ -1,40 +1,119 @@
-import { CLEANUP_PATH, DELETE_SESSION_PATH, STATUS_PATH, findManagedChildDirName, isDirectChildOfUnscopedRoot } from './shared.js'
+import {
+  CLEANUP_PATH,
+  DELETE_SESSION_PATH,
+  STATUS_PATH,
+  findManagedChildDirName,
+  isDirectChildOfUnscopedRoot,
+} from './shared.js'
 
-type Snapshot = { loaded: boolean; ownerAllowed: boolean; rootDir: string; roots: readonly string[]; deleteRequest: { readonly sessionId: string } | null }
+type DeleteRequest = { readonly sessionId: string }
+export type UnscopedStatusSnapshot = {
+  readonly loaded: boolean
+  readonly ownerAllowed: boolean
+  readonly rootDir: string
+  readonly roots: readonly string[]
+  readonly deleteRequest: DeleteRequest | null
+}
 
 export class UnscopedStatusStore {
-  private snapshot: Snapshot = { loaded: false, ownerAllowed: true, rootDir: '', roots: [], deleteRequest: null }
-  private listeners = new Set<() => void>()
-  constructor(private readonly sessions: any) {}
-  getSnapshot(): Snapshot { return this.snapshot }
-  subscribe(listener: () => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener) }
-  private update(patch: Partial<Snapshot>) { this.snapshot = { ...this.snapshot, ...patch }; for (const fn of this.listeners) fn() }
-  async refreshMeta(): Promise<void> {
-    const res = await fetch(`${STATUS_PATH}?metaOnly=1`, { credentials: 'same-origin' })
-    if (res.status === 403) { this.update({ loaded: true, ownerAllowed: false, roots: [] }); return }
-    if (!res.ok) throw new Error(`Status request failed (${res.status})`)
-    const body = await res.json() as any
-    const roots = [...new Set([body.rootDir, body.rawRootDir].filter((x): x is string => typeof x === 'string'))]
-    this.update({ loaded: true, ownerAllowed: true, rootDir: body.rootDir ?? '', roots })
+  private snapshot: UnscopedStatusSnapshot = {
+    loaded: false,
+    ownerAllowed: true,
+    rootDir: '',
+    roots: [],
+    deleteRequest: null,
   }
+  private readonly listeners = new Set<() => void>()
+
+  constructor(private readonly sessions: any) {}
+
+  getSnapshot(): UnscopedStatusSnapshot {
+    return this.snapshot
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  private update(patch: Partial<UnscopedStatusSnapshot>): void {
+    this.snapshot = { ...this.snapshot, ...patch }
+    for (const listener of this.listeners) listener()
+  }
+
+  async refreshMeta(): Promise<void> {
+    const response = await fetch(`${STATUS_PATH}?metaOnly=1`, { credentials: 'same-origin' })
+    if (response.status === 403) {
+      this.update({ loaded: true, ownerAllowed: false, roots: [] })
+      return
+    }
+    if (!response.ok) throw new Error(`Status request failed (${response.status})`)
+    const body = await response.json() as { rootDir?: unknown; rawRootDir?: unknown }
+    const roots = [...new Set([body.rootDir, body.rawRootDir].filter((value): value is string => typeof value === 'string'))]
+    this.update({ loaded: true, ownerAllowed: true, rootDir: typeof body.rootDir === 'string' ? body.rootDir : '', roots })
+  }
+
   resolveSessionCwd(sessionId: string): string | undefined {
     const row = this.sessions?.list?.getSnapshot?.().byId?.[sessionId]
-    return typeof row?.projectionValues?.workingDirectory === 'string' ? row.projectionValues.workingDirectory : row?.cwd
+    return typeof row?.projectionValues?.workingDirectory === 'string'
+      ? row.projectionValues.workingDirectory
+      : row?.cwd
   }
-  isManagedCwd(cwd: string | undefined): boolean { return this.snapshot.roots.length > 0 && isDirectChildOfUnscopedRoot(cwd, this.snapshot.roots) }
+
+  isManagedCwd(cwd: string | undefined): boolean {
+    return this.snapshot.roots.length > 0 && isDirectChildOfUnscopedRoot(cwd, this.snapshot.roots)
+  }
+
   isManagedSession(sessionId: string): boolean {
     const row = this.sessions?.list?.getSnapshot?.().byId?.[sessionId]
     return this.snapshot.ownerAllowed && Boolean(row) && !row.blank && this.isManagedCwd(this.resolveSessionCwd(sessionId))
   }
+
   countSharingSessions(sessionId: string): number {
     const dirName = findManagedChildDirName(this.resolveSessionCwd(sessionId), this.snapshot.roots)
     if (!dirName) return 0
     const rows = this.sessions?.list?.getSnapshot?.().byId ?? {}
-    return Object.entries(rows).filter(([otherId, other]: [string, any]) => otherId !== sessionId && other?.origin !== 'subagent' && other?.origin !== 'side' && findManagedChildDirName(this.resolveSessionCwd(otherId), this.snapshot.roots) === dirName).length
+    return Object.entries(rows).filter(([otherId, other]: [string, any]) => (
+      otherId !== sessionId &&
+      other?.origin !== 'subagent' &&
+      other?.origin !== 'side' &&
+      findManagedChildDirName(this.resolveSessionCwd(otherId), this.snapshot.roots) === dirName
+    )).length
   }
-  requestDeleteSession(sessionId: string) { this.update({ deleteRequest: { sessionId } }) }
-  closeDeleteSession() { this.update({ deleteRequest: null }) }
-  async deleteSession(sessionId: string) { const res = await fetch(DELETE_SESSION_PATH, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId }) }); if (!res.ok) throw new Error((await res.json().catch(() => null))?.message ?? `Delete failed (${res.status})`); return res.json() }
-  async fetchFullStatus() { const res = await fetch(STATUS_PATH, { credentials: 'same-origin' }); if (!res.ok) throw new Error(`Status request failed (${res.status})`); return res.json() }
-  async cleanupDirs(dirNames: readonly string[]) { const res = await fetch(CLEANUP_PATH, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dirNames }) }); if (!res.ok) throw new Error((await res.json().catch(() => null))?.message ?? `Cleanup failed (${res.status})`); return res.json() }
+
+  requestDeleteSession(sessionId: string): void {
+    this.update({ deleteRequest: { sessionId } })
+  }
+
+  closeDeleteSession(): void {
+    this.update({ deleteRequest: null })
+  }
+
+  async deleteSession(sessionId: string): Promise<unknown> {
+    const response = await fetch(DELETE_SESSION_PATH, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId }),
+    })
+    if (!response.ok) throw new Error((await response.json().catch(() => null))?.message ?? `Delete failed (${response.status})`)
+    return response.json()
+  }
+
+  async fetchFullStatus(): Promise<any> {
+    const response = await fetch(STATUS_PATH, { credentials: 'same-origin' })
+    if (!response.ok) throw new Error(`Status request failed (${response.status})`)
+    return response.json()
+  }
+
+  async cleanupDirs(dirNames: readonly string[]): Promise<unknown> {
+    const response = await fetch(CLEANUP_PATH, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ dirNames }),
+    })
+    if (!response.ok) throw new Error((await response.json().catch(() => null))?.message ?? `Cleanup failed (${response.status})`)
+    return response.json()
+  }
 }

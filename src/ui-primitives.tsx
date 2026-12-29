@@ -1,22 +1,200 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
 export const UNSCOPED_STYLES_CSS = `
-.dsh-unscoped-menu{position:fixed;z-index:1100;min-width:228px;padding:4px;border-radius:var(--dsw-radius-lg,12px);background-color:var(--dsw-alias-bg-base);--dsw-elevation-stroke-color:var(--dsw-alias-border-l1);box-shadow:var(--dsw-elevation-prominent);isolation:isolate;color:var(--dsw-alias-label-primary)}
-.dsh-unscoped-menu:before{content:'';position:absolute;inset:0;z-index:-1;border-radius:inherit;background:var(--dsw-menu-surface-fill,transparent);backdrop-filter:var(--dsw-menu-backdrop-filter,blur(16px));pointer-events:none}.dsh-unscoped-menu-list,.dsh-unscoped-list{overflow:auto;max-height:204px}.dsh-unscoped-menu-item,.dsh-unscoped-item{display:flex;align-items:center;gap:6px;width:100%;min-height:34px;padding:6px 8px;border:0;border-radius:var(--dsw-radius-md,8px);background:transparent;color:inherit;font-size:13px;line-height:20px;text-align:left}.dsh-unscoped-menu-item:hover,.dsh-unscoped-menu-item[data-highlighted=true],.dsh-unscoped-item:hover,.dsh-unscoped-item[data-highlighted=true]{background:var(--dsw-alias-interactive-bg-hover)}.dsh-unscoped-footer,.dsh-unscoped-menu-footer{border-top:.5px solid var(--dsw-alias-border-l2);margin-top:3px;padding-top:3px}.dsh-unscoped-modal-mask{position:fixed;inset:0;z-index:1000;display:grid;place-items:center;padding:16px;background:transparent;backdrop-filter:var(--dsw-mask-blur)}.dsh-unscoped-modal-mask:after{content:'';position:absolute;inset:0;background:var(--dsw-alias-bg-mask-1);z-index:-1}.dsh-unscoped-modal-card{width:min(440px,100%);border-radius:var(--dsw-radius-panel,16px);background:var(--dsw-alias-bg-layer-2);box-shadow:var(--dsw-elevation-prominent);padding:0 0 24px;color:var(--dsw-alias-label-primary)}.dsh-unscoped-modal-body{padding:24px}.dsh-unscoped-modal-footer{display:flex;justify-content:flex-end;gap:8px;padding:0 24px}.dsh-unscoped-button{border:0;border-radius:var(--dsw-radius-md,8px);padding:7px 12px;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.dsh-unscoped-button-primary{background:var(--dsw-alias-interactive-bg-primary);color:var(--dsw-alias-label-on-primary)}.dsh-unscoped-button-danger{color:var(--dsw-alias-state-danger-primary)}.dsh-unscoped-tag{display:inline-flex;padding:2px 6px;border-radius:999px;font-size:12px}.dsh-unscoped-search-wrap{display:flex;gap:6px;padding:4px 8px 6px;border-bottom:.5px solid var(--dsw-alias-border-l2)}.dsh-unscoped-search-input{border:0;outline:0;background:transparent;color:var(--dsw-alias-label-primary)}.dsh-unscoped-row-icon-btn{width:24px;height:24px;margin:-4px;padding:4px;border:0;background:transparent;color:var(--dsw-alias-label-secondary)}.dsh-unscoped-chip-detach{position:fixed;z-index:1090;width:22px;height:22px;border:0;border-radius:999px;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.dsh-unscoped-tooltip{position:fixed;z-index:1105;padding:3px 8px;border-radius:var(--dsw-radius-sm,6px);background:var(--dsw-alias-tooltip-bg,var(--dsw-alias-label-primary));color:var(--dsw-alias-tooltip-label,var(--dsw-alias-bg-base));font-size:12px;pointer-events:none}@media (hover:none){.dsh-unscoped-search-wrap{display:flex;gap:6px;padding:4px 8px 6px;border-bottom:.5px solid var(--dsw-alias-border-l2)}.dsh-unscoped-search-input{border:0;outline:0;background:transparent;color:var(--dsw-alias-label-primary)}.dsh-unscoped-row-icon-btn{display:none}}
+[data-dsh-unscoped-hover="true"] > svg:first-of-type { opacity: 0 !important; }
+[data-dsh-unscoped-active="true"] { color: var(--dsw-alias-label-secondary) !important; }
+[data-dsh-unscoped-active="true"] > svg:first-of-type { color: var(--dsw-alias-label-secondary) !important; opacity: .78; }
+[data-dsh-unscoped-active="true"] > span:not([id$="-mark"]) { font-size: 0 !important; line-height: 0 !important; }
+[data-dsh-unscoped-active="true"] > span:not([id$="-mark"])::after { content: attr(data-dsh-unscoped-label); font-size: 13px; line-height: 20px; }
+[data-row-key="workspace:"][data-dsh-unscoped-menu-open] { background-color: var(--dsw-alias-interactive-bg-hover); }
+[data-row-key="workspace:"][data-dsh-unscoped-menu-open] > span:last-child { display: inline-flex !important; }
+.dsh-unscoped-menu { position: fixed; z-index: 1100; min-width: 228px; max-width: min(340px, calc(100vw - 24px)); padding: 4px; border-radius: var(--dsw-radius-lg, 12px); background: var(--dsw-alias-bg-base); box-shadow: var(--dsw-elevation-prominent); isolation: isolate; color: var(--dsw-alias-label-primary); }
+.dsh-unscoped-menu::before { content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--dsw-menu-surface-fill, transparent); backdrop-filter: var(--dsw-menu-backdrop-filter, blur(16px)); pointer-events: none; }
+.dsh-unscoped-list { display: flex; flex-direction: column; overflow-y: auto; max-height: 204px; }
+.dsh-unscoped-item { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 34px; padding: 6px 8px; border: 0; border-radius: var(--dsw-radius-md, 8px); background: transparent; color: inherit; font-size: 13px; line-height: 20px; text-align: left; cursor: pointer; }
+.dsh-unscoped-item:hover, .dsh-unscoped-item[data-highlighted="true"] { background: var(--dsw-alias-interactive-bg-hover); }
+.dsh-unscoped-item-icon { display: inline-flex; flex: none; width: 15px; height: 15px; align-items: center; justify-content: center; color: var(--dsw-alias-label-secondary); }
+.dsh-unscoped-item-label { display: flex; flex: 1; min-width: 0; align-items: baseline; gap: 5px; overflow: hidden; }
+.dsh-unscoped-item-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-unscoped-item-suffix { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.dsh-unscoped-item-check { display: inline-flex; flex: none; width: 14px; height: 14px; align-items: center; justify-content: center; }
+.dsh-unscoped-search-wrap { display: flex; align-items: center; gap: 6px; padding: 4px 8px 6px; margin-bottom: 3px; border-bottom: .5px solid var(--dsw-alias-border-l2); }
+.dsh-unscoped-search-input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--dsw-alias-label-primary); font-size: 13px; }
+.dsh-unscoped-empty { display: flex; align-items: center; min-height: 34px; padding: 6px 8px; color: var(--dsw-alias-label-secondary); font-size: 13px; }
+.dsh-unscoped-footer { display: flex; flex-direction: column; margin-top: 3px; padding-top: 3px; border-top: .5px solid var(--dsw-alias-border-l2); }
+.dsh-unscoped-chip-detach { position: fixed; z-index: 1090; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border: 0; border-radius: 999px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); cursor: pointer; }
+.dsh-unscoped-tooltip { position: fixed; z-index: 1105; transform: translate(-50%, -100%); padding: 3px 8px; border-radius: var(--dsw-radius-sm, 6px); background: var(--dsw-alias-label-primary); color: var(--dsw-alias-bg-base); font-size: 12px; line-height: 18px; white-space: nowrap; pointer-events: none; box-shadow: var(--dsw-elevation-prominent); }
+.dsh-unscoped-button { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 12px; border: .5px solid transparent; border-radius: var(--dsw-radius-md, 8px); font: inherit; font-size: 13px; font-weight: 500; line-height: 20px; white-space: nowrap; cursor: pointer; background: transparent; color: var(--dsw-alias-label-primary); }
+.dsh-unscoped-button[data-size="sm"] { height: 28px; padding: 0 10px; font-size: 12px; }
+.dsh-unscoped-button:disabled { opacity: .45; cursor: default; }
+.dsh-unscoped-button:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+.dsh-unscoped-button-outline { border-color: var(--dsw-alias-border-l3); }
+.dsh-unscoped-button-ghost { color: var(--dsw-alias-label-secondary); }
+.dsh-unscoped-button-primary { background: var(--dsw-alias-button-primary-fill); color: var(--dsw-alias-label-primary-foreground); }
+.dsh-unscoped-button-primary.dsh-unscoped-button-danger { --dsw-alias-button-primary-fill: var(--dsw-alias-state-error-primary); --dsw-alias-button-primary-hover: var(--dsw-alias-state-error-primary); }
+.dsh-unscoped-button-outline.dsh-unscoped-button-danger { border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent); color: var(--dsw-alias-state-error-primary); }
+@media (hover: hover) { .dsh-unscoped-button-outline:hover:not(:disabled), .dsh-unscoped-button-ghost:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); } .dsh-unscoped-button-primary:hover:not(:disabled) { background: var(--dsw-alias-button-primary-hover); } }
+.dsh-unscoped-tag { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 500; line-height: 17px; white-space: nowrap; }
+.dsh-unscoped-tag[data-tone="neutral"] { background: var(--dsw-alias-bg-module-platform); color: var(--dsw-alias-label-secondary); }
+.dsh-unscoped-tag[data-tone="info"] { background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent); color: var(--dsw-alias-state-business-primary); }
+.dsh-unscoped-tag[data-tone="warning"] { background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent); color: var(--dsw-alias-state-warn-primary); }
+.dsh-unscoped-tag[data-tone="danger"] { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent); color: var(--dsw-alias-state-error-primary); }
+.dsh-unscoped-settings { border: .5px solid var(--dsw-alias-settings-card-stroke, var(--dsw-alias-border-l3)); border-radius: var(--dsw-radius-xl, 16px); background: var(--dsw-alias-settings-card-fill, var(--dsw-alias-bg-layer-1)); overflow: hidden; }
+.dsh-unscoped-settings-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px; }
+.dsh-unscoped-settings h2 { margin: 0; font-size: 14px; font-weight: 500; line-height: 20px; }
+.dsh-unscoped-settings-root, .dsh-unscoped-settings-metrics { margin: 4px 0 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; }
+.dsh-unscoped-settings-toolbar { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dsh-unscoped-settings-list { margin: 0; padding: 0 16px; border-top: .5px solid var(--dsw-alias-border-l2); }
+.dsh-unscoped-settings-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-width: 0; padding: 12px 0; border-bottom: .5px solid var(--dsw-alias-border-l2); }
+.dsh-unscoped-settings-row:last-child { border-bottom: 0; }
+.dsh-unscoped-settings-row-main { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 4px; }
+.dsh-unscoped-settings-row-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dsh-unscoped-settings-row-meta, .dsh-unscoped-settings-notice { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.dsh-unscoped-settings-notice { padding: 12px 16px; border-top: .5px solid var(--dsw-alias-border-l2); font-size: 13px; }
+.dsh-unscoped-row-icon-btn { width: 24px; height: 24px; margin: -4px; padding: 4px; border: 0; background: transparent; color: var(--dsw-alias-label-secondary); }
+@media (hover: none) { .dsh-unscoped-row-icon-btn { display: none; } }
+.dsh-unscoped-modal-mask { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 16px; backdrop-filter: var(--dsw-mask-blur); }
+.dsh-unscoped-modal-mask::after { content: ''; position: absolute; inset: 0; z-index: -1; background: var(--dsw-alias-bg-mask-1); }
+.dsh-unscoped-modal-card { width: min(440px, 100%); border-radius: var(--dsw-radius-panel, 16px); background: var(--dsw-alias-bg-layer-2); box-shadow: var(--dsw-elevation-prominent); padding-bottom: 24px; color: var(--dsw-alias-label-primary); }
+.dsh-unscoped-modal-header { display: flex; align-items: center; gap: 8px; padding: 20px 24px 0; }
+.dsh-unscoped-modal-header h2 { flex: 1; margin: 0; font-size: 16px; line-height: 22px; }
+.dsh-unscoped-modal-header button { border: 0; background: transparent; color: var(--dsw-alias-label-secondary); font-size: 20px; cursor: pointer; }
+.dsh-unscoped-modal-body { padding: 16px 24px 24px; }
+.dsh-unscoped-modal-footer { display: flex; justify-content: flex-end; gap: 8px; padding: 0 24px; }
 `
-export function formatBytes(bytes: number): string { if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'; const units = ['B','KB','MB','GB','TB']; const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024))); return `${(bytes / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}` }
-export function abbreviateHome(p: string, home = typeof process !== 'undefined' ? process.env.HOME : undefined): string { return home && p.startsWith(home + '/') ? `~/${p.slice(home.length + 1)}` : p }
-export function UnscopedButton(p: any) { const { variant='ghost', size='md', danger, ...rest } = p; return <button {...rest} className={`dsh-unscoped-button dsh-unscoped-button-${variant} ${danger?'dsh-unscoped-button-danger':''}`} style={{fontSize:size==='sm'?12:13,...p.style}} /> }
-export function UnscopedTag({ tone, children }: { tone: string; children: ReactNode }) { return <span className="dsh-unscoped-tag" data-tone={tone}>{children}</span> }
-export function UnscopedTooltip({ children, content, delayMs=300 }: any) { const [open,setOpen]=useState(false); const timer=useRef<any>(null); return <span onMouseEnter={()=>{timer.current=setTimeout(()=>setOpen(true),delayMs)}} onMouseLeave={()=>{clearTimeout(timer.current);setOpen(false)}} onFocus={()=>{timer.current=setTimeout(()=>setOpen(true),delayMs)}} onBlur={()=>{clearTimeout(timer.current);setOpen(false)}}>{children}{open&&typeof document!=='undefined'&&createPortal(<span role="tooltip" className="dsh-unscoped-tooltip">{content}</span>,document.body)}</span> }
-export function UnscopedMenu({ anchorRef, open, onClose, children, search, footer, maxVisibleRows=6, onKeyDown, menuRef, 'data-testid': testId }: any) { const ref=useRef<HTMLDivElement>(null); useEffect(()=>{if(menuRef)menuRef.current=ref.current},[menuRef]); useEffect(()=>{if(!open)return; const down=(e:PointerEvent)=>{if(!ref.current?.contains(e.target as Node)&&!anchorRef?.current?.contains(e.target as Node))onClose()}; const key=(e:KeyboardEvent)=>{if(e.key==='Escape'){e.preventDefault();onClose()}}; document.addEventListener('pointerdown',down,true);document.addEventListener('keydown',key,true);return()=>{document.removeEventListener('pointerdown',down,true);document.removeEventListener('keydown',key,true)}},[open,onClose,anchorRef]); if(!open||typeof document==='undefined')return null; const rect=anchorRef?.current?.getBoundingClientRect(); return createPortal(<div ref={ref} role="menu" tabIndex={-1} data-testid={testId} className="dsh-unscoped-menu" style={{left:Math.max(12,Math.min(rect?.left??16,window.innerWidth-260)),top:Math.min((rect?.bottom??80)+6,Math.max(12,window.innerHeight-12-maxVisibleRows*34))}} onKeyDown={onKeyDown}>{search}<div className="dsh-unscoped-menu-list" style={{maxHeight:maxVisibleRows*34}}>{children}</div>{footer&&<div className="dsh-unscoped-menu-footer">{footer}</div>}</div>,document.body) }
-export function UnscopedModal({ open=true, onClose, title, description, children, footer, tone, closeLabel='Close', busy, 'data-testid': testId }: any) { const last=useRef<HTMLElement|null>(null); useEffect(()=>{if(!open)return;last.current=document.activeElement as HTMLElement;const key=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy){e.preventDefault();onClose?.()}};document.addEventListener('keydown',key,true);setTimeout(()=>document.querySelector<HTMLElement>('[data-modal-autofocus]')?.focus(),0);return()=>{document.removeEventListener('keydown',key,true);last.current?.focus()}},[open,onClose,busy]); if(!open||typeof document==='undefined')return null; return createPortal(<div className="dsh-unscoped-modal-mask" role="dialog" aria-modal="true" data-testid={testId}><div className="dsh-unscoped-modal-card"><div className="dsh-unscoped-modal-body"><h2>{tone==='warning'&&'⚠ '}{title}</h2>{description&&<p>{description}</p>}{children}</div>{footer??<div className="dsh-unscoped-modal-footer"><UnscopedButton onClick={onClose}>{closeLabel}</UnscopedButton></div>}</div></div>,document.body) }
-export function FolderIcon(){return <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2 4h4l1 1h7v7H2z" stroke="currentColor"/></svg>}
-export function PlusIcon(){return <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor"/></svg>}
-export function CloseIcon(){return <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8" stroke="currentColor"/></svg>}
-export function CheckIcon(){return <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8 3 3 7-7" stroke="currentColor" fill="none"/></svg>}
-export function SearchIcon(){return <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4" stroke="currentColor" fill="none"/><path d="m10 10 3 3" stroke="currentColor"/></svg>}
-export function TrashIcon(){return <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10m-7 0V2h4v2m-5 2v6m4-6v6M4 4l1 10h6l1-10" stroke="currentColor" fill="none"/></svg>}
-export function WarningTriangleIcon(){return <span aria-hidden="true">⚠</span>}
-export function CircleDetachSvg(){return <CloseIcon/>}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  const index = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)))
+  return `${(bytes / 1024 ** index).toFixed(index ? 1 : 0)} ${units[index]}`
+}
+
+export function abbreviateHome(path: string, home = typeof process === 'undefined' ? undefined : process.env.HOME): string {
+  return home && path.startsWith(`${home}/`) ? `~/${path.slice(home.length + 1)}` : path
+}
+
+export function UnscopedButton({ variant = 'outline', size = 'md', danger, ...props }: any) {
+  return (
+    <button
+      {...props}
+      data-size={size === 'sm' ? 'sm' : undefined}
+      className={`dsh-unscoped-button dsh-unscoped-button-${variant}${danger ? ' dsh-unscoped-button-danger' : ''}`}
+    />
+  )
+}
+
+export function UnscopedTag({ tone, children }: { tone: string; children: ReactNode }) {
+  return <span className="dsh-unscoped-tag" data-tone={tone}>{children}</span>
+}
+
+export function WarningTriangleIcon() {
+  return <span style={{ color: 'var(--dsw-alias-state-warn-primary)' }} aria-hidden="true">⚠</span>
+}
+
+export function CircleDetachSvg() {
+  const maskId = `dsh-detach-${useId().replace(/:/g, '')}`
+  return <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><defs><mask id={maskId}><rect width="16" height="16" fill="#fff" /><path d="m5.6 5.6 4.8 4.8m0-4.8-4.8 4.8" stroke="#000" strokeWidth="1.5" /></mask></defs><circle cx="8" cy="8" r="6.8" fill="currentColor" mask={`url(#${maskId})`} /></svg>
+}
+
+export function UnscopedTooltip({ children, content, delayMs = 300 }: any) {
+  const trigger = useRef<HTMLSpanElement>(null)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [open, setOpen] = useState(false)
+  const [rect, setRect] = useState<DOMRect | null>(null)
+  useEffect(() => {
+    if (!open) return
+    const update = () => trigger.current && setRect(trigger.current.getBoundingClientRect())
+    update()
+    window.addEventListener('scroll', update, true)
+    window.addEventListener('resize', update)
+    return () => { window.removeEventListener('scroll', update, true); window.removeEventListener('resize', update) }
+  }, [open])
+  const show = () => { timer.current = setTimeout(() => setOpen(true), delayMs) }
+  const hide = () => { if (timer.current) clearTimeout(timer.current); setOpen(false) }
+  const top = rect && (rect.top < 36 ? rect.bottom + 6 : rect.top - 6)
+  return <span ref={trigger} className="dsh-unscoped-tooltip-trigger" onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide}>{children}{open && rect && typeof document !== 'undefined' && createPortal(<span role="tooltip" className="dsh-unscoped-tooltip" style={{ left: Math.round(rect.left + rect.width / 2), top: Math.round(top!) }}>{content}</span>, document.body)}</span>
+}
+
+export function UnscopedMenu({ anchorRef, open, onClose, children, search, footer, maxVisibleRows = 6, autoFocusRef, menuRef, onKeyDown, 'data-testid': testId }: any) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [position, setPosition] = useState({ left: 12, top: 80 })
+  const [highlighted, setHighlighted] = useState(-1)
+  const update = () => {
+    const rect = anchorRef?.current?.getBoundingClientRect()
+    if (!rect) return
+    const height = Math.min(maxVisibleRows * 34, window.innerHeight - 24)
+    const below = window.innerHeight - rect.bottom - 16
+    setPosition({ left: Math.max(12, Math.min(rect.left, window.innerWidth - 260)), top: below >= height || below >= rect.top - 16 ? rect.bottom + 6 : Math.max(12, rect.top - height - 6) })
+  }
+  useEffect(() => {
+    if (!open) return
+    update()
+    const outside = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (target && !ref.current?.contains(target) && !anchorRef?.current?.contains(target)) onClose()
+    }
+    const key = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); onClose(); anchorRef?.current?.focus() }
+    }
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('keydown', key, true)
+    window.addEventListener('resize', update)
+    window.addEventListener('scroll', update, true)
+    const focusTimer = setTimeout(() => (autoFocusRef?.current ?? ref.current)?.focus(), 0)
+    return () => { clearTimeout(focusTimer); document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', key, true); window.removeEventListener('resize', update); window.removeEventListener('scroll', update, true) }
+  }, [open, anchorRef, onClose, autoFocusRef])
+  useEffect(() => { if (menuRef) menuRef.current = ref.current }, [menuRef])
+  if (!open || typeof document === 'undefined') return null
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      const items = ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]') ?? []
+      if (items.length) {
+        const current = highlighted < 0 ? (event.key === 'ArrowDown' ? -1 : 0) : highlighted
+        const next = event.key === 'ArrowDown' ? (current + 1) % items.length : (current + items.length - 1) % items.length
+        setHighlighted(next)
+        items[next].setAttribute('data-highlighted', 'true')
+        items.forEach((item, index) => { if (index !== next) item.removeAttribute('data-highlighted') })
+      }
+    } else if (event.key === 'Enter') {
+      const items = ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]') ?? []
+      items[highlighted]?.click()
+    }
+    onKeyDown?.(event)
+  }
+  return createPortal(<div ref={ref} role="menu" tabIndex={-1} data-testid={testId} className="dsh-unscoped-menu" style={position} onKeyDown={handleKeyDown}>{search}<div className="dsh-unscoped-list">{children}</div>{footer && <div className="dsh-unscoped-footer">{footer}</div>}</div>, document.body)
+}
+
+export function UnscopedModal({ open = true, onClose, title, description, children, footer, tone, closeLabel = 'Close', busy, 'data-testid': testId }: any) {
+  const previous = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (!open) return
+    previous.current = document.activeElement as HTMLElement
+    const key = (event: KeyboardEvent) => { if (event.key === 'Escape' && !busy) { event.preventDefault(); onClose?.() } }
+    document.addEventListener('keydown', key, true)
+    return () => { document.removeEventListener('keydown', key, true); previous.current?.focus() }
+  }, [open, busy, onClose])
+  if (!open || typeof document === 'undefined') return null
+  return createPortal(<div className="dsh-unscoped-modal-mask" role="dialog" aria-modal="true" data-testid={testId} onClick={(event) => !busy && event.target === event.currentTarget && onClose?.()}><div className="dsh-unscoped-modal-card"><header className="dsh-unscoped-modal-header">{tone === 'warning' && <WarningTriangleIcon />}<h2>{title}</h2><button type="button" aria-label={closeLabel} disabled={busy} onClick={onClose}>×</button></header><div className="dsh-unscoped-modal-body">{description && <p>{description}</p>}{children}</div>{footer ?? <div className="dsh-unscoped-modal-footer"><UnscopedButton onClick={onClose}>{closeLabel}</UnscopedButton></div>}</div></div>, document.body)
+}
+
+export function FolderIcon() {
+  return <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h4l1 1h7v7H2z" stroke="currentColor" fill="none" /></svg>
+}
+export function PlusIcon() {
+  return <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" /></svg>
+}
+export function CloseIcon() {
+  return <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8" stroke="currentColor" /></svg>
+}
+export function CheckIcon() {
+  return <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8 3 3 7-7" stroke="currentColor" fill="none" /></svg>
+}
+export function SearchIcon() {
+  return <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4" stroke="currentColor" fill="none" /><path d="m10 10 3 3" stroke="currentColor" /></svg>
+}
+export function TrashIcon() {
+  return <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10m-7 0V2h4v2m-5 2v6m4-6v6M4 4l1 10h6l1-10" stroke="currentColor" fill="none" /></svg>
+}

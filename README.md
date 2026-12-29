@@ -1,6 +1,6 @@
 # dsh-unscoped
 
-Lightweight, Codex-style workspace-less sessions (**不使用工作区** / **Don't work in a workspace**) for DeepSeek Harness (`^0.4.0-0`). Version 0.2 adds native-looking workspace controls, permanent session deletion, archive residual warnings, and a cleanup panel for archived, abandoned blank, and orphan directories.
+Lightweight, Codex-style workspace-less sessions (**不使用工作区** / **Don't work in a workspace**) for DeepSeek Harness (`^0.4.0-0`). Version 0.2.0 adds native-looking workspace controls, permanent session deletion, archive residual warnings, and a cleanup panel for archived, abandoned blank, and orphan directories.
 
 ## Features
 

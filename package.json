@@ -1,6 +1,6 @@
 {
   "name": "dsh-unscoped",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Codex-style workspace-less sessions for DeepSeek Harness, with isolated on-demand directories under DSH_HOME.",
   "license": "MIT",
   "repository": {
@@ -42,7 +42,9 @@
       "immediately": true,
       "inject": [
         "@deepseek-ai/dsh-client-ui-conversation",
-        "@deepseek-ai/dsh-client-ui-workspace"
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-context-menu",
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
       ]
     }
   },

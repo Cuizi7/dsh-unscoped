@@ -1,22 +1,143 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { LOCALE_NS } from './locales.js'
 import { TrashIcon } from './ui-primitives.js'
 import type { UnscopedStatusStore } from './status-store.js'
 
-export function installUngroupedMenu(ctx: any, statusStore: UnscopedStatusStore) {
-  ctx.slots?.inject?.('contextMenu.icon', () => ctx.slots.register({ name: 'contextMenu.icon', key: 'dsh-unscoped.cleanup', locale: LOCALE_NS }, () => <TrashIcon />))
-  ctx.contextMenus?.register?.({ id: 'dsh-unscoped.ungrouped-cleanup', target: 'dsh-unscoped:ungrouped', order: 100, observe: () => [ctx.locale, statusStore], resolve: () => statusStore.getSnapshot().ownerAllowed && ctx.get?.('pluginNavigation') !== undefined ? [{ id: 'openCleanup', label: ctx.locale.t?.('ungrouped.manageCleanup') ?? 'Manage temporary folders & cleanup…', run: () => ctx.get?.('pluginNavigation')?.openBundle?.('dsh-unscoped') }] : [] })
-  ctx.slots?.inject?.('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'dsh-unscoped.ungrouped-enhancer', locale: LOCALE_NS, inject: () => ({ ctx, statusStore }) }, UngroupedRowEnhancer))
+const UNGROUPED_OPENER_ID = 'dsh-unscoped-ungrouped'
+
+export function installUngroupedMenu(ctx: any, statusStore: UnscopedStatusStore): void {
+  const t = ctx.locale.bind(LOCALE_NS)
+  ctx.slots?.inject?.('contextMenu.icon', () =>
+    ctx.slots.register(
+      { name: 'contextMenu.icon', key: 'dsh-unscoped.cleanup', locale: LOCALE_NS },
+      () => <TrashIcon />,
+    ),
+  )
+  ctx.effect?.(
+    () =>
+      ctx.contextMenus?.register?.({
+        id: 'dsh-unscoped.ungrouped-cleanup',
+        target: 'dsh-unscoped:ungrouped',
+        order: 100,
+        observe: () => [ctx.locale, statusStore],
+        resolve: () =>
+          statusStore.getSnapshot().ownerAllowed
+            ? [{
+                id: 'openCleanup',
+                label: t('ungrouped.manageCleanup'),
+                icon: { key: 'dsh-unscoped.cleanup' },
+                run: () => {
+                  const navigation = ctx.get?.('pluginNavigation')
+                  if (navigation?.openBundle) navigation.openBundle('dsh-unscoped')
+                  else ctx.get?.('layout')?.selectPanel?.('plugins')
+                },
+              }]
+            : [],
+      }),
+    'dsh-unscoped: ungrouped menu',
+  )
+  ctx.slots?.inject?.('shell.overlay', () =>
+    ctx.slots.register(
+      {
+        name: 'shell.overlay',
+        id: 'dsh-unscoped.ungrouped-enhancer',
+        locale: LOCALE_NS,
+        inject: () => ({ ctx, statusStore }),
+      },
+      UngroupedRowEnhancer,
+    ),
+  )
 }
 
-export function UngroupedRowEnhancer({ ctx, statusStore, t }: any) {
-  const [portal, setPortal] = useState<{ node: HTMLElement; content: any } | null>(null)
+export function UngroupedRowEnhancer({
+  ctx,
+  statusStore,
+  renderFactorySlot,
+  t,
+}: any) {
+  const snapshot = useSyncExternalStore(
+    statusStore.subscribe.bind(statusStore),
+    () => statusStore.getSnapshot(),
+    () => statusStore.getSnapshot(),
+  )
+  const [portalHost, setPortalHost] = useState<HTMLElement | null>(null)
+
   useEffect(() => {
-    if (!statusStore.getSnapshot().ownerAllowed || ctx.get?.('pluginNavigation') === undefined || typeof document === 'undefined') return
-    const root = document.querySelector<HTMLElement>('[data-sidebar-list-area]'); if (!root) { const retry = window.setInterval(() => { const found = document.querySelector<HTMLElement>('[data-sidebar-list-area]'); if (found) window.clearInterval(retry) }, 300); return () => window.clearInterval(retry) }
-    const attach = () => { const row = root.querySelector<HTMLElement>('[data-row-key="workspace:"]'); if (!row || row.dataset.dshUnscopedBound) return; row.dataset.dshUnscopedBound = 'true'; const open = (e: Event) => { e.preventDefault(); e.stopPropagation(); ctx.contextMenus?.open?.({ kind: 'dsh-unscoped:ungrouped', value: {} }, { x: (e as MouseEvent).clientX ?? 0, y: (e as MouseEvent).clientY ?? 0 }, { opener: 'dsh-unscoped-ungrouped' }) }; row.addEventListener('contextmenu', open); row.addEventListener('keydown', (e) => { const k = e as KeyboardEvent; if (k.key === 'ContextMenu' || (k.key === 'F10' && k.shiftKey)) open(k) }); const node = row.querySelector<HTMLElement>(':scope > span:last-child'); const rendered = ctx.slots?.renderFactorySlot?.('contextMenu.button', { target: { kind: 'dsh-unscoped:ungrouped', value: {} }, label: t?.('ungrouped.actionsAria') ?? 'Actions for Ungrouped', size: 'row', opener: 'dsh-unscoped-ungrouped' }); if (node && rendered) setPortal({ node, content: rendered }); const off = ctx.contextMenus?.opener?.subscribe?.((opener: string) => { row.toggleAttribute('data-dsh-unscoped-menu-open', opener === 'dsh-unscoped-ungrouped') }); return () => { off?.(); row.removeEventListener('contextmenu', open); row.dataset.dshUnscopedBound = ''; setPortal(null) } }
-    const cleanup = attach(); const observer = new MutationObserver(attach); observer.observe(root, { childList: true }); return () => { observer.disconnect(); cleanup?.() }
-  }, [ctx, statusStore])
-  return portal && typeof document !== 'undefined' ? createPortal(portal.content, portal.node) : null
+    if (!snapshot.ownerAllowed || typeof document === 'undefined') {
+      setPortalHost(null)
+      return
+    }
+    let boundRow: HTMLElement | null = null
+    let detachRow: (() => void) | null = null
+    const sync = () => {
+      const row = document.querySelector<HTMLElement>(
+        '[data-sidebar-list-area] [data-row-key="workspace:"]',
+      )
+      if (row === boundRow) return
+      detachRow?.()
+      detachRow = null
+      boundRow = null
+      setPortalHost(null)
+      if (!row) return
+      boundRow = row
+      const onContextMenu = (event: MouseEvent) => {
+        event.preventDefault()
+        event.stopPropagation()
+        const rect = row.getBoundingClientRect()
+        const x = event.clientX || rect.left
+        const y = event.clientY || rect.bottom
+        ctx.contextMenus?.open?.(
+          { kind: 'dsh-unscoped:ungrouped', value: {} },
+          { x, y },
+          { opener: UNGROUPED_OPENER_ID },
+        )
+      }
+      const onKeyDown = (event: KeyboardEvent) => {
+        if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return
+        event.preventDefault()
+        event.stopPropagation()
+        const rect = row.getBoundingClientRect()
+        ctx.contextMenus?.open?.(
+          { kind: 'dsh-unscoped:ungrouped', value: {} },
+          { x: rect.left, y: rect.bottom },
+          { opener: UNGROUPED_OPENER_ID },
+        )
+      }
+      row.addEventListener('contextmenu', onContextMenu)
+      row.addEventListener('keydown', onKeyDown)
+      const unsubscribe = ctx.contextMenus?.opener?.subscribe?.((opener: string) => {
+        row.toggleAttribute('data-dsh-unscoped-menu-open', opener === UNGROUPED_OPENER_ID)
+      })
+      detachRow = () => {
+        unsubscribe?.()
+        row.removeEventListener('contextmenu', onContextMenu)
+        row.removeEventListener('keydown', onKeyDown)
+        row.removeAttribute('data-dsh-unscoped-menu-open')
+      }
+      setPortalHost(row.querySelector<HTMLElement>(':scope > span:last-child'))
+    }
+    sync()
+    const observer = new MutationObserver(sync)
+    observer.observe(document.querySelector('#root') ?? document.body, {
+      childList: true,
+      subtree: true,
+    })
+    return () => {
+      observer.disconnect()
+      detachRow?.()
+      setPortalHost(null)
+    }
+  }, [ctx, snapshot.ownerAllowed, statusStore])
+
+  if (!portalHost) return null
+  return createPortal(
+    renderFactorySlot('contextMenu.button', {
+      target: { kind: 'dsh-unscoped:ungrouped', value: {} },
+      label: t('ungrouped.actionsAria'),
+      size: 'row',
+      opener: UNGROUPED_OPENER_ID,
+    }),
+    portalHost,
+  )
 }

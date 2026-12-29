@@ -11,11 +11,14 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import type { UnscopedDraftController } from './draft-state.js'
-import { UnscopedMenu, UnscopedModal, UnscopedButton } from './ui-primitives.js'
+import {
+  CircleDetachSvg,
+  UnscopedButton,
+  UnscopedMenu,
+  UnscopedModal,
+} from './ui-primitives.js'
 
 const DEFAULT_WORKSPACE_DIRECTORY = 'default-workspace'
-const VISIBLE_WORKSPACE_ROWS = 6
-const ROW_HEIGHT_PX = 34
 
 export interface WorkspaceRowView {
   readonly workspaceId: string
@@ -41,7 +44,7 @@ export interface HeroWorkspaceSlotProps {
   readonly t: (key: string) => string
   readonly controller: UnscopedDraftController
   readonly createWorkspace?: (input: { path: string }) => Promise<{ workspaceId: string }>
-  readonly useDirectoryFlowAvailable?: boolean
+  readonly useDirectoryFlow?: <S>(selector: (available: boolean) => S) => S
 }
 
 function workspaceDisplayTitle(title: string, localizedDefault: string): string {
@@ -93,192 +96,6 @@ function matchesQuery(title: string, pathStr: string, rawQuery: string): boolean
   const pLower = pathStr.toLowerCase()
   return terms.every((term) => tLower.includes(term) || pLower.includes(term))
 }
-
-const MENU_CSS = `
-[data-dsh-unscoped-hover="true"] > svg:first-of-type {
-  opacity: 0 !important;
-}
-[data-dsh-unscoped-active="true"] {
-  color: var(--dsw-alias-label-secondary) !important;
-}
-[data-dsh-unscoped-active="true"] > svg:first-of-type {
-  color: var(--dsw-alias-label-secondary) !important;
-  opacity: 0.78;
-}
-[data-dsh-unscoped-active="true"] > span:not([id$="-mark"]) {
-  font-size: 0 !important;
-  line-height: 0 !important;
-}
-[data-dsh-unscoped-active="true"] > span:not([id$="-mark"])::after {
-  content: attr(data-dsh-unscoped-label);
-  font-size: 13px;
-  line-height: 20px;
-}
-.dsh-unscoped-chip-detach {
-  position: fixed;
-  z-index: 1090;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  margin: 0;
-  border: none;
-  border-radius: 999px;
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
-  cursor: pointer;
-}
-.dsh-unscoped-chip-detach:focus-visible {
-  outline: 1.5px solid var(--dsw-alias-label-primary);
-  outline-offset: 1px;
-}
-.dsh-unscoped-tooltip {
-  position: fixed;
-  z-index: 1105;
-  transform: translate(-50%, -100%);
-  padding: 3px 8px;
-  border-radius: var(--dsw-radius-sm, 6px);
-  background: var(--dsw-alias-tooltip-bg, var(--dsw-alias-label-primary));
-  color: var(--dsw-alias-tooltip-label, var(--dsw-alias-bg-base));
-  font-size: 12px;
-  line-height: 18px;
-  font-weight: 500;
-  white-space: nowrap;
-  pointer-events: none;
-  box-shadow: var(--dsw-elevation-prominent);
-}
-.dsh-unscoped-menu {
-  position: fixed;
-  z-index: 1100;
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  min-width: 228px;
-  max-width: min(340px, calc(100vw - 24px));
-  padding: 4px;
-  border-radius: var(--dsw-radius-lg, 12px);
-  background-color: var(--dsw-alias-bg-base);
-  background-image: linear-gradient(var(--dsw-menu-surface-fill, transparent), var(--dsw-menu-surface-fill, transparent));
-  backdrop-filter: var(--dsw-menu-backdrop-filter, blur(16px));
-  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
-  box-shadow: var(--dsw-elevation-prominent, 0 8px 28px rgba(0, 0, 0, 0.16));
-  border: 0.5px solid var(--dsw-alias-border-l2);
-  color: var(--dsw-alias-label-primary);
-}
-.dsh-unscoped-search-wrap {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 8px 6px;
-  margin-bottom: 3px;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
-}
-.dsh-unscoped-search-icon {
-  flex: none;
-  color: var(--dsw-alias-label-caption);
-}
-.dsh-unscoped-search-input {
-  flex: 1;
-  min-width: 0;
-  border: none;
-  outline: none;
-  background: transparent;
-  color: var(--dsw-alias-label-primary);
-  font-size: 13px;
-  line-height: 20px;
-  padding: 0;
-}
-.dsh-unscoped-search-input::placeholder {
-  color: var(--dsw-alias-label-caption);
-}
-.dsh-unscoped-list {
-  display: flex;
-  flex-direction: column;
-  overflow-y: auto;
-  max-height: ${VISIBLE_WORKSPACE_ROWS * ROW_HEIGHT_PX}px;
-}
-.dsh-unscoped-empty {
-  display: flex;
-  align-items: center;
-  min-height: ${ROW_HEIGHT_PX}px;
-  padding: 6px 8px;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--dsw-alias-label-secondary);
-}
-.dsh-unscoped-footer {
-  display: flex;
-  flex-direction: column;
-  margin-top: 3px;
-  padding-top: 3px;
-  border-top: 0.5px solid var(--dsw-alias-border-l2);
-}
-.dsh-unscoped-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: ${ROW_HEIGHT_PX}px;
-  padding: 6px 8px;
-  border: none;
-  border-radius: var(--dsw-radius-md, 8px);
-  background: transparent;
-  color: var(--dsw-alias-label-primary);
-  font-size: 13px;
-  line-height: 20px;
-  text-align: left;
-  cursor: pointer;
-}
-.dsh-unscoped-item:hover,
-.dsh-unscoped-item:focus-visible,
-.dsh-unscoped-item[data-highlighted="true"] {
-  background: var(--dsw-alias-interactive-bg-hover);
-  outline: none;
-}
-.dsh-unscoped-item-icon {
-  display: inline-flex;
-  flex: none;
-  width: 15px;
-  height: 15px;
-  align-items: center;
-  justify-content: center;
-  color: var(--dsw-alias-menu-icon, var(--dsw-alias-label-secondary));
-}
-.dsh-unscoped-item-label {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
-  overflow: hidden;
-}
-.dsh-unscoped-item-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.dsh-unscoped-item-suffix {
-  flex: none;
-  max-width: 60%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-}
-.dsh-unscoped-item-check {
-  display: inline-flex;
-  flex: none;
-  width: 14px;
-  height: 14px;
-  align-items: center;
-  justify-content: center;
-  color: var(--dsw-alias-label-primary);
-}
-`
 
 function FolderSvg() {
   return (
@@ -354,25 +171,6 @@ function SearchSvg() {
   )
 }
 
-function CircleDetachSvg() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <defs>
-        <mask id="dsh-unscoped-detach-cut">
-          <rect width="16" height="16" fill="#FFFFFF" />
-          <path
-            d="M5.6 5.6L10.4 10.4M10.4 5.6L5.6 10.4"
-            stroke="#000000"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-          />
-        </mask>
-      </defs>
-      <circle cx="8" cy="8" r="6.8" fill="currentColor" mask="url(#dsh-unscoped-detach-cut)" />
-    </svg>
-  )
-}
-
 function isPointInsideRect(x: number, y: number, rect: DOMRect): boolean {
   return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
 }
@@ -395,7 +193,7 @@ export function HeroUnscopedWorkspaceSlot({
   useWorkspaces,
   renderFactorySlot,
   t,
-  controller, createWorkspace, useDirectoryFlowAvailable = true,
+  controller, createWorkspace, useDirectoryFlow,
 }: HeroWorkspaceSlotProps) {
   const draftSnap = useSyncExternalStore(
     (cb) => controller.subscribe(cb),
@@ -404,6 +202,7 @@ export function HeroUnscopedWorkspaceSlot({
   const unscopedActive = draftSnap.unscopedActive
   const workspacesSnap = useWorkspaces((s) => s)
   const workspaces = workspacesSnap.items
+  const directoryFlowAvailable = useDirectoryFlow ? useDirectoryFlow((available) => available) : true
 
   const [query, setQuery] = useState('')
   const [addFlowOpen, setAddFlowOpen] = useState(false)
@@ -415,11 +214,6 @@ export function HeroUnscopedWorkspaceSlot({
   const [detachPos, setDetachPos] = useState<{ cx: number; cy: number; chipTop: number } | null>(
     null,
   )
-  const [menuPos, setMenuPos] = useState<{
-    left: number
-    top?: number
-    bottom?: number
-  }>({ left: 16, top: 80 })
   const [highlightIdx, setHighlightIdx] = useState<number>(-1)
 
   const menuRef = useRef<HTMLDivElement>(null)
@@ -596,74 +390,6 @@ export function HeroUnscopedWorkspaceSlot({
     }
   }, [anchorRef, showDetachControl, syncDetachPosition])
 
-  // Position dropdown menu when open
-  const updateMenuPosition = useCallback(() => {
-    const anchor = anchorRef?.current
-    if (!anchor) return
-    const rect = anchor.getBoundingClientRect()
-    const menuWidth = menuRef.current?.offsetWidth ?? 248
-    const estimatedHeight = menuRef.current?.offsetHeight ?? 280
-    const clampedLeft = Math.max(
-      12,
-      Math.min(rect.left, window.innerWidth - menuWidth - 12),
-    )
-    const roomBelow = window.innerHeight - rect.bottom - 16
-    const roomAbove = rect.top - 16
-    if (roomBelow >= estimatedHeight || roomBelow >= roomAbove) {
-      setMenuPos({ left: clampedLeft, top: rect.bottom + 6 })
-    } else {
-      setMenuPos({ left: clampedLeft, bottom: window.innerHeight - rect.top + 6 })
-    }
-  }, [anchorRef])
-
-  useLayoutEffect(() => {
-    if (!open) return
-    updateMenuPosition()
-    const onResizeOrScroll = () => updateMenuPosition()
-    window.addEventListener('resize', onResizeOrScroll)
-    window.addEventListener('scroll', onResizeOrScroll, true)
-    return () => {
-      window.removeEventListener('resize', onResizeOrScroll)
-      window.removeEventListener('scroll', onResizeOrScroll, true)
-    }
-  }, [open, updateMenuPosition, workspaces.length, query])
-
-  // Focus search input (or menu) when opened & dismiss on outside pointer / Escape
-  useEffect(() => {
-    if (!open) return
-    const focusTimer = setTimeout(() => {
-      if (searchInputRef.current) {
-        searchInputRef.current.focus()
-      } else {
-        menuRef.current?.focus()
-      }
-    }, 0)
-
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null
-      if (!target) return
-      if (menuRef.current?.contains(target)) return
-      if (anchorRef?.current?.contains(target)) return
-      onClose()
-    }
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        onClose()
-        anchorRef?.current?.focus()
-      }
-    }
-
-    document.addEventListener('pointerdown', onPointerDown, true)
-    document.addEventListener('keydown', onKeyDown, true)
-    return () => {
-      clearTimeout(focusTimer)
-      document.removeEventListener('pointerdown', onPointerDown, true)
-      document.removeEventListener('keydown', onKeyDown, true)
-    }
-  }, [open, onClose, anchorRef])
-
   const listedWorkspaces = useMemo(() => {
     const rows = workspaces.map((ws) => ({
       id: ws.workspaceId,
@@ -729,8 +455,7 @@ export function HeroUnscopedWorkspaceSlot({
         event.preventDefault()
         setHighlightIdx((prev) => (prev <= 0 ? totalNavigable - 1 : prev - 1))
       } else if (
-        event.key === 'Enter' &&
-        true
+        event.key === 'Enter'
       ) {
         const idx =
           highlightIdx >= 0 ? highlightIdx : filteredWorkspaces.length > 0 ? 0 : -1
@@ -802,7 +527,15 @@ export function HeroUnscopedWorkspaceSlot({
           document.body,
         )}
 
-      <UnscopedMenu anchorRef={anchorRef} open={open} onClose={onClose} menuRef={menuRef} data-testid="dsh-unscoped-menu" onKeyDown={handleMenuKeyDown}>
+      <UnscopedMenu
+        anchorRef={anchorRef}
+        open={open}
+        onClose={onClose}
+        menuRef={menuRef}
+        autoFocusRef={searchInputRef}
+        data-testid="dsh-unscoped-menu"
+        onKeyDown={handleMenuKeyDown}
+      >
             {showSearch && (
               <div className="dsh-unscoped-search-wrap">
                 <SearchSvg />
@@ -865,7 +598,7 @@ export function HeroUnscopedWorkspaceSlot({
             </div>
 
             <div className="dsh-unscoped-footer">
-              {useDirectoryFlowAvailable && <button
+              {directoryFlowAvailable && <button
                 type="button"
                 role="menuitem"
                 data-testid="dsh-unscoped-add-workspace"
@@ -911,10 +644,20 @@ export function HeroUnscopedWorkspaceSlot({
             </div>
       </UnscopedMenu>
 
-      {useDirectoryFlowAvailable && renderFactorySlot('directory.browser', {
-        open: addFlowOpen, busy: pickingFolder, onPicked, onCancel: () => setAddFlowOpen(false),
-        onError: (msg: string) => { setAddFlowOpen(false); setFolderError(msg) },
-      }, { fallback: null })}
+      {directoryFlowAvailable && renderFactorySlot(
+        'directory.browser',
+        {
+          open: addFlowOpen,
+          busy: pickingFolder,
+          onPicked,
+          onCancel: () => setAddFlowOpen(false),
+          onError: (msg: string) => {
+            setAddFlowOpen(false)
+            setFolderError(msg)
+          },
+        },
+        { fallback: null },
+      )}
       <UnscopedModal open={folderError !== null} title={t('folderError.title')} onClose={() => setFolderError(null)}>
         <p role="alert">{folderError}</p>
         <div className="dsh-unscoped-modal-footer">

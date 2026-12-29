@@ -35,7 +35,20 @@ async function runWithDialogsCleared(page, action) {
   }
 }
 
-export default async function check({ page, baseUrl, dshHome }) {
+export default async function check({ page, context, baseUrl, dshHome }) {
+  const pickerKind = await page.evaluate(() => window.__DSH_DIRECTORY_PICKER_BACKEND__?.kind)
+  if (pickerKind !== 'browse' && context) {
+    await context.addInitScript(() => {
+      Object.defineProperty(window, '__DSH_DIRECTORY_PICKER_BACKEND__', {
+        configurable: true,
+        get: () => ({ kind: 'browse' }),
+        set: () => {},
+      })
+    })
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.locator('#root').waitFor({ state: 'attached', timeout: 15_000 })
+    await page.waitForTimeout(800)
+  }
   // 1. Wait for Hero workspace chip (DSH auto-initializes Default workspace on first launch)
   const heroChip = page.locator('[data-conversation-content] button[aria-haspopup="menu"]').first()
   await heroChip.waitFor({ state: 'visible', timeout: 15_000 })
@@ -317,7 +330,79 @@ export default async function check({ page, baseUrl, dshHome }) {
   const ungroupedRow = page.getByText(/^(未分组|Ungrouped)$/).first()
   await ungroupedRow.waitFor({ state: 'visible', timeout: 8_000 })
 
-  // 9. Verify global New Session shortcut (Mod+N / New session button) from active Ungrouped session inherits "不使用工作区"!
+  // 9. Delete the active unscoped session through both sidebar surfaces.
+  const session1Row = page.locator(`[data-row-key="session:${newUnscopedSessionId}"]`).first()
+  await session1Row.waitFor({ state: 'visible', timeout: 8_000 })
+  await session1Row.hover()
+  await session1Row.getByTestId('dsh-unscoped-row-delete').waitFor({ state: 'visible', timeout: 5_000 })
+  await session1Row.click({ button: 'right' })
+  const sessionMenu = page.getByRole('menu').last()
+  await sessionMenu.waitFor({ state: 'visible', timeout: 5_000 })
+  await sessionMenu.getByText(/归档会话|Archive session/).waitFor({ state: 'visible', timeout: 5_000 })
+  await sessionMenu.getByText(/删除会话|Delete session/).waitFor({ state: 'visible', timeout: 5_000 })
+  await sessionMenu.getByText(/删除会话|Delete session/).click()
+  const deleteDialog = page.getByTestId('dsh-unscoped-delete-modal')
+  await deleteDialog.waitFor({ state: 'visible', timeout: 5_000 })
+  await deleteDialog.locator('[data-modal-autofocus]').click()
+  await session1Row.waitFor({ state: 'detached', timeout: 10_000 })
+  assert.equal(fs.existsSync(createdCwd), false)
+  await heroChip.waitFor({ state: 'visible', timeout: 8_000 })
+
+  // 10. Materialize a second session, expose cleanup from Ungrouped, and open Settings.
+  const editorAfterDelete = page.locator('[data-conversation-region="composer"] [contenteditable="true"]').first()
+  await heroChip.click()
+  await page.getByTestId('dsh-unscoped-menu-item').click()
+  await editorAfterDelete.click()
+  await page.keyboard.type('hello unscoped archive')
+  await page.keyboard.press('Enter')
+  const dirsBeforeSecond = new Set(fs.existsSync(unscopedRoot) ? fs.readdirSync(unscopedRoot) : [])
+  await page.waitForFunction((previousId) => {
+    const current = document.querySelector('[data-conversation-session]')?.getAttribute('data-conversation-session')
+    return Boolean(current && current !== previousId)
+  }, newUnscopedSessionId, { timeout: 10_000 })
+  const session2Id = await page.locator('[data-conversation-session]').first().getAttribute('data-conversation-session')
+  const dir2Name = (fs.readdirSync(unscopedRoot).find((name) => !dirsBeforeSecond.has(name)))
+  assert.ok(dir2Name)
+  const dir2Path = path.join(unscopedRoot, dir2Name)
+  const ungroupedHeaderRow = page.locator('[data-sidebar-list-area] [data-row-key="workspace:"]').first()
+  await ungroupedHeaderRow.waitFor({ state: 'visible', timeout: 8_000 })
+  await ungroupedHeaderRow.click({ button: 'right' })
+  await page.getByRole('menu').last().getByText(/管理临时目录与清理|Manage temporary folders & cleanup/).click()
+  const settingsPanel = page.getByTestId('dsh-unscoped-settings-panel')
+  await settingsPanel.waitFor({ state: 'visible', timeout: 8_000 })
+
+  // 11. Archive the second session, create an orphan, then clean both residuals.
+  const orphanDir = path.join(unscopedRoot, '20261229-000000-deadbe')
+  fs.mkdirSync(orphanDir, { recursive: true, mode: 0o700 })
+  fs.writeFileSync(path.join(orphanDir, 'note.txt'), 'orphan payload')
+  const session2Row = page.locator(`[data-row-key="session:${session2Id}"]`).first()
+  await session2Row.click({ button: 'right' })
+  const archiveMenu = page.getByRole('menu').last()
+  await archiveMenu.getByText(/归档会话|Archive session/).click()
+  const stopArchive = page.getByRole('dialog').getByRole('button', { name: /停止并归档|Stop and archive/ })
+  if (await stopArchive.isVisible().catch(() => false)) await stopArchive.click()
+  await page.getByText(/临时目录仍保留在磁盘|temporary folder remains on disk/).waitFor({ state: 'visible', timeout: 8_000 })
+  assert.equal(fs.existsSync(dir2Path), true)
+  await settingsPanel.getByRole('button', { name: /刷新|Refresh/ }).click()
+  await page.getByTestId('dsh-unscoped-residual-row').nth(1).waitFor({ state: 'visible', timeout: 8_000 })
+  assert.equal(await page.getByTestId('dsh-unscoped-residual-row').count(), 2)
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate((value) => { document.documentElement.dataset.theme = value }, theme)
+    assert.equal(await settingsPanel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), true)
+  }
+  await page.getByTestId('dsh-unscoped-cleanup-all').click()
+  await page.getByTestId('dsh-unscoped-cleanup-confirm').waitFor({ state: 'visible', timeout: 5_000 })
+  await page.getByTestId('dsh-unscoped-cleanup-confirm-btn').click()
+  await page.getByTestId('dsh-unscoped-residual-row').first().waitFor({ state: 'detached', timeout: 10_000 })
+  assert.equal(await page.getByTestId('dsh-unscoped-residual-row').count(), 0)
+  assert.match(await settingsPanel.innerText(), /没有可清理的残留目录|no residual directories/i)
+  assert.equal(fs.existsSync(dir2Path), false)
+  assert.equal(fs.existsSync(orphanDir), false)
+  const finalStatus = await page.evaluate(async () => (await fetch('/dsh-unscoped/api/status')).json())
+  assert.equal(finalStatus.items.length, 0)
+  assert.equal(finalStatus.summary.archivedDirCount, 0)
+
+  // 12. Verify global New Session shortcut (Mod+N / New session button) from active Ungrouped session inherits "不使用工作区"!
   const newSessionBtn = page
     .locator('button')
     .filter({ hasText: /^(新会话|New session)$/i })
