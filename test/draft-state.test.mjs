@@ -222,18 +222,49 @@ for (const kind of ['ungrouped', 'archived']) {
   })
 }
 
-test('clearing an archived active Ungrouped session reopens an editable unscoped draft', () => {
+test('clearing an archived active Ungrouped session reopens an editable unscoped draft', async () => {
   const env = createFakeClientEnv()
   env.makeClientSession('carrier-1')
   env.makeClientSession('chat', { blank: false })
-  const ctrl = new UnscopedDraftController(env)
+  const panels = []
+  const ctrl = new UnscopedDraftController({
+    ...env, getActivePanelId: () => null, selectPanel: id => panels.push(id),
+  })
   ctrl.syncActiveSession('chat')
   env.workspacesSnapshot.archivedSessionIds = ['chat']
   ctrl.syncActiveSession(undefined)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(panels, [])
   assert.deepEqual(env.openedWorkspaces, ['ws-1'])
   assert.equal(env.getActiveMainSessionId(), 'carrier-1')
   assert.equal(ctrl.getSnapshot().unscopedActive, true)
   assert.equal(ctrl.getSnapshot().carrierSessionId, 'carrier-1')
+  ctrl.dispose()
+})
+
+test('background archive recovery restores Plugins after opening the unscoped carrier', async () => {
+  const env = createFakeClientEnv()
+  env.makeClientSession('carrier-1')
+  env.makeClientSession('chat', { blank: false })
+  let activePanelId = 'plugins'
+  const openWorkspace = env.uiWorkspace.openWorkspace
+  env.uiWorkspace.openWorkspace = async (...args) => {
+    await openWorkspace(...args)
+    activePanelId = null
+  }
+  const ctrl = new UnscopedDraftController({
+    ...env,
+    getActivePanelId: () => activePanelId,
+    selectPanel: id => { activePanelId = id },
+  })
+  ctrl.syncActiveSession('chat')
+  env.workspacesSnapshot.archivedSessionIds = ['chat']
+  ctrl.syncActiveSession(undefined)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(env.getActiveMainSessionId(), 'carrier-1')
+  assert.equal(ctrl.getSnapshot().unscopedActive, true)
+  assert.equal(ctrl.getSnapshot().carrierSessionId, 'carrier-1')
+  assert.equal(activePanelId, 'plugins')
   ctrl.dispose()
 })
 

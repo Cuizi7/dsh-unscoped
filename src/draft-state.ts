@@ -49,6 +49,8 @@ export interface DraftControllerDeps {
     startSession(workspaceId?: string, options?: Record<string, unknown>): void
   }
   readonly listSyncTimeoutMs?: number
+  readonly getActivePanelId?: () => string | null
+  readonly selectPanel?: (panelId: string) => void
   readonly onNotifyError?: (message: string) => void
   readonly t?: (key: LocaleKey) => string
   readonly fetchImpl?: typeof fetch
@@ -251,8 +253,12 @@ export class UnscopedDraftController {
   }
 
   private recoverUnscoped(sessionId?: string): void {
+    const prevPanelId = this.deps.getActivePanelId?.() ?? null
     this.pendingInheritUnscoped = false
-    void this.activateUnscoped(sessionId).catch(() => {
+    void this.activateUnscoped(sessionId).then(() => {
+      // openWorkspace reveals Conversation after beforeOpen, so restore the panel once it settles.
+      if (!this.disposed && prevPanelId !== null) this.deps.selectPanel?.(prevPanelId)
+    }, () => {
       // DSH already reports creation failures. Don't carry the failed choice into the next draft.
       if (!this.pendingInheritUnscoped) return
       this.pendingInheritUnscoped = false

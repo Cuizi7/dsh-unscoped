@@ -15,6 +15,8 @@ export function apply(ctx: Record<string, any>): void {
     sessions: ctx.sessions,
     workspaces: ctx.workspaces,
     uiWorkspace: ctx.uiWorkspace,
+    getActivePanelId: () => ctx.get?.('layout')?.panelInfo?.getSnapshot?.()?.activePanelId ?? null,
+    selectPanel: (panelId) => ctx.get?.('layout')?.selectPanel?.(panelId),
     t,
     onNotifyError: (msg) => ctx.contextMenus?.notify?.(msg),
   })
