@@ -70,7 +70,7 @@ export function UnscopedSettingsPanel({ view, statusStore, t }: SettingsProps) {
   return (
     <div className="dsh-unscoped-settings" data-testid="dsh-unscoped-settings-panel">
       <div className="dsh-unscoped-settings-header">
-        <div>
+        <div className="dsh-unscoped-settings-heading">
           <h2>{t('settings.title')}</h2>
           {data && (
             <>
@@ -86,7 +86,7 @@ export function UnscopedSettingsPanel({ view, statusStore, t }: SettingsProps) {
           )}
         </div>
         <div className="dsh-unscoped-settings-toolbar">
-          <UnscopedButton size="sm" onClick={() => void refresh()}>
+          <UnscopedButton size="sm" disabled={busy} onClick={() => void refresh()}>
             {t('settings.refresh')}
           </UnscopedButton>
           <UnscopedButton

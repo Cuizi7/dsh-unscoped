@@ -435,9 +435,19 @@ export default async function check({ page, context, baseUrl, dshHome }) {
     }
     await settingsPanel.waitFor({ state: 'visible', timeout: 8_000 })
   }
-  await settingsPanel.getByRole('button', { name: /刷新|Refresh/ }).click()
-  await page.getByTestId('dsh-unscoped-residual-row').nth(1).waitFor({ state: 'visible', timeout: 8_000 })
+  const residualRows = page.getByTestId('dsh-unscoped-residual-row')
+  try {
+    await residualRows.nth(1).waitFor({ state: 'visible', timeout: 2_000 })
+  } catch {
+    if (await residualRows.count() < 2) {
+      const refreshButton = settingsPanel.getByRole('button', { name: /刷新|Refresh/ })
+      await refreshButton.waitFor({ state: 'visible', timeout: 8_000 })
+      if (await residualRows.count() < 2) await refreshButton.click()
+    }
+  }
+  await residualRows.nth(1).waitFor({ state: 'visible', timeout: 8_000 })
   assert.equal(await page.getByTestId('dsh-unscoped-residual-row').count(), 2)
+  await page.locator('[data-testid="dsh-unscoped-cleanup-all"]:not([disabled])').waitFor({ state: 'visible', timeout: 8_000 })
   for (const theme of ['light', 'dark']) {
     await setTheme(page, theme)
     assert.equal(await settingsPanel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), true)
