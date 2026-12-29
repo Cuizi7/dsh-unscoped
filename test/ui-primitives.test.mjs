@@ -19,7 +19,7 @@ Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVI
 const { createRoot } = await import('react-dom/client')
 const { outputFiles } = buildSync({
   stdin: {
-    contents: "export * from './ui-primitives.tsx'; export * from './hero-menu.tsx'; export * from './settings-panel.tsx'",
+    contents: "export * from './ui-primitives.tsx'; export * from './hero-menu.tsx'; export * from './settings-panel.tsx'; export * from './session-actions.tsx'",
     resolveDir: path.join(root, 'src'),
   },
   jsx: 'automatic', bundle: true, packages: 'external', platform: 'node', write: false,
@@ -74,6 +74,40 @@ test('slot hooks bind locale and use managed lifecycle registrations', () => {
   assert.match(ungrouped, /subtree: true/)
   assert.match(settings, /inject: \(\) => \(\{ statusStore \}\)/)
   assert.doesNotMatch(settings, /ctx\.locale\.t/)
+})
+
+test('deleting the mainView session releases it before deletion and restores it on failure', async t => {
+  const pending = Promise.withResolvers()
+  const calls = []
+  const sessions = { byId: { session1: { retainedBy: { mainView: 1 } } } }
+  const snapshot = { deleteRequest: { sessionId: 'session1' } }
+  await mount(t, createElement(ui.exports.SessionDeleteConfirmDialog, {
+    t: translate(en),
+    ctx: {
+      sessions: { list: { getSnapshot: () => sessions } },
+      uiWorkspace: {
+        startSession: () => calls.push('start'),
+        openSession: id => calls.push('open ' + id),
+      },
+    },
+    statusStore: {
+      subscribe: () => () => {},
+      getSnapshot: () => snapshot,
+      resolveSessionCwd: () => '/project',
+      countSharingSessions: () => 0,
+      deleteSession: id => {
+        calls.push('delete ' + id)
+        return pending.promise
+      },
+      closeDeleteSession: () => calls.push('close'),
+    },
+  }))
+
+  await click('[data-modal-autofocus]')
+  assert.deepEqual(calls, ['start', 'delete session1'])
+  await act(async () => pending.reject(new Error('Deletion failed')))
+  assert.deepEqual(calls, ['start', 'delete session1', 'open session1'])
+  assert.equal(find('[role="alert"]').textContent, 'Deletion failed')
 })
 
 test('first visible menu is anchored and Enter selects once without a directory flow', async t => {

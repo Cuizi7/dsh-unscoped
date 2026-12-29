@@ -72,14 +72,15 @@ export function SessionDeleteConfirmDialog({ ctx, statusStore, t }: any) {
   const target = frozenTarget.current?.sessionId === sessionId ? frozenTarget.current : null
   const shared = row ? statusStore.countSharingSessions(sessionId) > 0 : target?.shared ?? false
   const confirm = async () => {
+    const wasMainView = (row?.retainedBy?.mainView ?? 0) > 0
     setDeleting(true)
     setError(null)
+    if (wasMainView) ctx.uiWorkspace.startSession()
     try {
-      const wasMainView = (row?.retainedBy?.mainView ?? 0) > 0
       await statusStore.deleteSession(sessionId)
       statusStore.closeDeleteSession()
-      if (wasMainView) ctx.uiWorkspace.startSession()
     } catch (cause) {
+      if (wasMainView) ctx.uiWorkspace.openSession?.(sessionId)
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
       setDeleting(false)
