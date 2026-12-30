@@ -1,7 +1,8 @@
 {
   "name": "dsh-unscoped",
-  "version": "0.2.0",
-  "description": "Codex-style workspace-less sessions for DeepSeek Harness, with isolated on-demand directories under DSH_HOME.",
+  "version": "0.2.1",
+  "description": "Codex-style workspace-less temporary sessions for DeepSeek Harness, with send-time 0700 directories, permanent session deletion, and residual directory cleanup.",
+  "author": "Cuizi7",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -30,8 +31,23 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
+    "docs/screenshots/*.png",
     "README.md",
+    "README.zh.md",
+    "CHANGELOG.md",
     "LICENSE"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "dsh-bundle",
+    "deepseek-harness",
+    "workspace",
+    "unscoped",
+    "temporary-session",
+    "codex",
+    "plugin",
+    "ui"
   ],
   "dsh": {
     "bundle": {

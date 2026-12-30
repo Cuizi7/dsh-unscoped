@@ -9,17 +9,28 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
 
 assert.equal(pkg.name, 'dsh-unscoped')
+assert.equal(pkg.author, 'Cuizi7')
+assert.ok(Array.isArray(pkg.keywords) && pkg.keywords.includes('dsh-plugin') && pkg.keywords.includes('deepseek-harness'))
 assert.deepEqual(pkg.dependencies ?? {}, {}, 'runtime dependencies must remain empty')
 assert.equal(pkg.engines?.dsh, '^0.4.0-0')
 
-for (const rel of [
+const requiredArtifacts = [
   'lib/index.js',
   'client/client.js',
   'cordis.patch.yml',
   'locale/en.json',
   'locale/zh.json',
   'icon.svg',
-]) {
+  'README.md',
+  'README.zh.md',
+  'CHANGELOG.md',
+  'LICENSE',
+  'docs/screenshots/hero-picker.png',
+  'docs/screenshots/ungrouped-session.png',
+  'docs/screenshots/cleanup-settings.png',
+]
+
+for (const rel of requiredArtifacts) {
   const full = path.join(ROOT, rel)
   assert.ok(fs.existsSync(full), `missing required artifact: ${rel}`)
 }
@@ -27,10 +38,15 @@ for (const rel of [
 const iconBytes = fs.statSync(path.join(ROOT, 'icon.svg')).size
 assert.ok(iconBytes > 0 && iconBytes <= 256 * 1024, `icon.svg size out of range: ${iconBytes}`)
 
-for (const localeFile of ['locale/en.json', 'locale/zh.json']) {
+const expectedDetails = {
+  'locale/en.json': 'README.md',
+  'locale/zh.json': 'README.zh.md',
+}
+for (const [localeFile, expectedDetail] of Object.entries(expectedDetails)) {
   const data = JSON.parse(fs.readFileSync(path.join(ROOT, localeFile), 'utf8'))
   assert.ok(typeof data.meta?.title === 'string' && data.meta.title.length > 0)
   assert.ok(typeof data.meta?.description === 'string' && data.meta.description.length > 0)
+  assert.equal(data.meta?.detail, expectedDetail, `${localeFile} meta.detail mismatch`)
 }
 
 const clientBundle = fs.readFileSync(path.join(ROOT, 'client/client.js'), 'utf8')
@@ -48,15 +64,7 @@ const packJson = execFileSync(
 )
 const packed = JSON.parse(packJson)
 const filePaths = new Set((packed[0]?.files ?? []).map((entry) => entry.path))
-for (const expected of [
-  'package.json',
-  'cordis.patch.yml',
-  'icon.svg',
-  'locale/en.json',
-  'locale/zh.json',
-  'lib/index.js',
-  'client/client.js',
-]) {
+for (const expected of ['package.json', ...requiredArtifacts]) {
   assert.ok(filePaths.has(expected), `npm pack output missing ${expected}`)
 }
 
