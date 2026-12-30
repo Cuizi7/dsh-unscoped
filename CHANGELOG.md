@@ -5,7 +5,7 @@ All notable changes to `dsh-unscoped` are documented in this file.
 ## [0.2.1] - 2026-12-30
 
 ### Added
-- Localized plugin detail documents (`README.md` / `README.zh.md`) wired via `locale/{en,zh}.json` `meta.detail`, complete with real desktop UI screenshots (`docs/screenshots/hero-picker.png`, `docs/screenshots/ungrouped-session.png`, `docs/screenshots/cleanup-settings.png`) packaged for offline viewing in DSH Plugin Manager.
+- Localized plugin detail documents (`README.md` / `README.zh.md`) wired via `locale/{en,zh}.json` `meta.detail`, with a real UI preview screenshot (`docs/screenshots/hero-picker.png`) packaged for offline viewing in DSH Plugin Manager.
 - Open-source package metadata (`author`, `keywords` for DSH plugin market discovery) and GitHub Actions CI workflow verifying Node 22 & 24 (`npm ci && npm run check`).
 
 ## [0.2.0] - 2026-12-29

@@ -26,8 +26,6 @@ const requiredArtifacts = [
   'CHANGELOG.md',
   'LICENSE',
   'docs/screenshots/hero-picker.png',
-  'docs/screenshots/ungrouped-session.png',
-  'docs/screenshots/cleanup-settings.png',
 ]
 
 for (const rel of requiredArtifacts) {
