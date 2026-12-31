@@ -28,6 +28,20 @@ function kindTone(kind: string): 'warning' | 'info' | 'neutral' {
   return 'neutral'
 }
 
+function formatSessionTitles(
+  sessions: ResidualDirItem['sessions'],
+  untitledLabel: string,
+  emptyLabel: string,
+): string {
+  if (sessions.length === 0) return emptyLabel
+  const counts = new Map<string, number>()
+  for (const session of sessions) {
+    const label = session.title.trim() || untitledLabel
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+  return Array.from(counts, ([label, count]) => (count > 1 ? `${label} ×${count}` : label)).join(', ')
+}
+
 export function UnscopedSettingsPanel({ view, statusStore, t }: SettingsProps) {
   const [data, setData] = useState<FullStatus | null>(null)
   const [busy, setBusy] = useState(true)
@@ -69,9 +83,8 @@ export function UnscopedSettingsPanel({ view, statusStore, t }: SettingsProps) {
   if (view === 'summary') return <span>{t('settings.summary')}</span>
 
   const items = data?.items ?? []
-  const sessionTitles = (item: ResidualDirItem) => item.sessions.length
-    ? item.sessions.map(session => session.title || t('session.untitled')).join(', ')
-    : t('settings.noLinkedSession')
+  const sessionTitles = (item: ResidualDirItem) =>
+    formatSessionTitles(item.sessions, t('session.untitled'), t('settings.noLinkedSession'))
 
   return (
     <div className="dsh-unscoped-settings" data-testid="dsh-unscoped-settings-panel">

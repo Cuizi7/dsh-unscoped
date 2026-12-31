@@ -256,3 +256,42 @@ test('settings report cleaned and skipped active directories separately', async 
   assert.equal(find('[role="status"]').textContent, 'Directories cleaned: 1. Active directories skipped: 1.')
   assert.ok(!find('[role="alert"]'))
 })
+
+test('settings collapse duplicate linked session titles with counts while keeping true batch total', async t => {
+  const repeated = {
+    dirName: '20261229-100820-93b288',
+    kind: 'archived',
+    sessions: [
+      { sessionId: 'm1', title: 'Mnemon · Idle review', updatedAt: 1 },
+      { sessionId: 'm2', title: 'Mnemon · Idle review', updatedAt: 2 },
+      { sessionId: 'u1', title: '手机补贴价格调研与选购 (1)', updatedAt: 3 },
+      { sessionId: 'm3', title: 'Mnemon · Idle review', updatedAt: 4 },
+      { sessionId: 'b1', title: '', updatedAt: 5 },
+      { sessionId: 'b2', title: '   ', updatedAt: 6 },
+    ],
+    fileCount: 61,
+    bytes: 2 * 1024 * 1024,
+    mtimeMs: 1700000000000,
+  }
+  const statusStore = {
+    fetchFullStatus: async () => ({
+      rootDir: '/home/test/unscoped-sessions',
+      homeDir: '/home/test',
+      summary: { activeDirCount: 1, reclaimableBytes: repeated.bytes },
+      items: [repeated, orphan],
+    }),
+    cleanupDirs: async () => ({ deletedDirs: [], skippedActiveDirs: [], failures: [] }),
+  }
+  await mount(t, createElement(UnscopedSettingsPanel, { statusStore, t: translate(zh) }))
+  const expectedSummary = `Mnemon · Idle review ×3, 手机补贴价格调研与选购 (1), ${zh['session.untitled']} ×2`
+  assert.ok(
+    find('.dsh-unscoped-settings-row-meta').textContent.startsWith(expectedSummary + ' · '),
+    find('.dsh-unscoped-settings-row-meta').textContent,
+  )
+  await click('[data-testid="dsh-unscoped-cleanup-item"]')
+  assert.equal(find('.dsh-unscoped-modal-target strong').textContent, expectedSummary)
+  await press('Escape')
+  // Batch confirm still reflects all 6 actual linked sessions across the 2 directories
+  await click('[data-testid="dsh-unscoped-cleanup-all"]')
+  assert.equal(find('.dsh-unscoped-modal-target').textContent, '共 2 个目录，关联 6 个会话，可回收 2.0 MB。')
+})
