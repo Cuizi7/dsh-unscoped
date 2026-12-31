@@ -1,6 +1,6 @@
 {
   "name": "dsh-unscoped",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Codex-style workspace-less temporary sessions for DeepSeek Harness, with send-time 0700 directories, permanent session deletion, and residual directory cleanup.",
   "author": "Cuizi7",
   "license": "MIT",

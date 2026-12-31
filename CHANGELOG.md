@@ -2,6 +2,11 @@
 
 All notable changes to `dsh-unscoped` are documented in this file.
 
+## [0.2.2] - 2026-12-31
+
+### Changed
+- Collapsed duplicate linked session titles in the residual directory cleanup panel and single-directory confirmation dialog (`Title ×N`) while preserving the true total session count in batch cleanup summaries.
+
 ## [0.2.1] - 2026-12-30
 
 ### Added
