@@ -2,6 +2,17 @@
 
 All notable changes to `dsh-unscoped` are documented in this file.
 
+## [0.2.3] - 2027-01-02
+
+### Changed
+- Adapted to DSH `0.4.1+` native permanent session deletion (`capabilities.sessionDelete` / `workspaceRegistry.canDeleteSessions`): reuses DSH's native Delete menu item (hiding the plugin's duplicate menu item and hover trash button on `0.4.1+`) while keeping full backward compatibility with DSH `0.4.0-rc`.
+- Added Host `workspace/session-stop` prefetch and `workspace/session-deleted` auto-cleanup hooks to automatically remove exclusive `$DSH_HOME/unscoped-sessions/<dir>` directories after native deletion while preserving directories shared by forked sessions.
+- Used native `workspaceRegistry.deleteSession(id, { precondition })` on `0.4.1+` inside explicit cleanup and abandoned-blank routes, avoiding legacy Cordis lease teardown and closing TOCTOU recheck races.
+- Documented known limitations and a concise changelog section in `README.md` and `README.zh.md`.
+
+### Fixed
+- Cached active ungrouped session state in `UnscopedDraftController` so deleting the currently open ungrouped session reliably recovers an editable unscoped draft even if `sessions.list` removes the row before `mainView` clears.
+
 ## [0.2.2] - 2026-12-31
 
 ### Changed
