@@ -369,36 +369,61 @@ export default async function check({ page, context, baseUrl, dshHome }) {
   await ungroupedRow.waitFor({ state: 'visible', timeout: 8_000 })
   await dismissOpenDialogs(page)
 
-  // 9. Delete the active unscoped session through both sidebar surfaces.
+  // 9. Delete the active unscoped session (native DSH delete on 0.4.1+ or plugin delete on 0.4.0-rc).
   const session1Row = page.locator(`[data-row-key="session:${newUnscopedSessionId}"]`).first()
   await session1Row.waitFor({ state: 'visible', timeout: 8_000 })
   await session1Row.hover()
-  await session1Row.getByTestId('dsh-unscoped-row-delete').waitFor({ state: 'visible', timeout: 5_000 })
   await session1Row.click({ button: 'right' })
   const sessionMenu = page.getByRole('menu').last()
   await sessionMenu.waitFor({ state: 'visible', timeout: 5_000 })
   await sessionMenu.getByText(/归档会话|Archive session/).waitFor({ state: 'visible', timeout: 5_000 })
-  await sessionMenu.getByText(/删除会话|Delete session/).waitFor({ state: 'visible', timeout: 5_000 })
-  await sessionMenu.getByText(/删除会话|Delete session/).click()
-  const deleteDialog = page.getByTestId('dsh-unscoped-delete-modal')
-  await deleteDialog.waitFor({ state: 'visible', timeout: 5_000 })
-  await page.waitForFunction(() => document.querySelectorAll('[data-context-menu]').length === 0, null, { timeout: 3_000 })
-  for (const theme of ['light', 'dark']) {
-    await setTheme(page, theme)
-    await saveScreenshot(page, `delete-modal-${theme}.png`)
+  const pluginDeleteMenuItem = sessionMenu.getByText(/删除会话|Delete session/)
+  const nativeDeleteMenuItem = sessionMenu.getByText(/^(删除|Delete)$/)
+  const usesNativeDelete = (await nativeDeleteMenuItem.count()) > 0
+  if (usesNativeDelete) {
+    // On DSH 0.4.1+: no duplicate plugin delete menu item and no hover trash button.
+    assert.equal(await pluginDeleteMenuItem.count(), 0, 'Must not show duplicate plugin delete menu item on DSH 0.4.1+')
+    assert.equal(await session1Row.getByTestId('dsh-unscoped-row-delete').count(), 0, 'Must hide plugin hover delete button on DSH 0.4.1+')
+    await nativeDeleteMenuItem.click()
+    const nativeConfirmDialog = page.getByRole('dialog').last()
+    await nativeConfirmDialog.waitFor({ state: 'visible', timeout: 5_000 })
+    await nativeConfirmDialog.getByRole('button', { name: /^(删除|Delete)$/ }).click()
+    await nativeConfirmDialog.waitFor({ state: 'detached', timeout: 10_000 })
+  } else {
+    await session1Row.getByTestId('dsh-unscoped-row-delete').waitFor({ state: 'visible', timeout: 5_000 })
+    await pluginDeleteMenuItem.waitFor({ state: 'visible', timeout: 5_000 })
+    await pluginDeleteMenuItem.click()
+    const deleteDialog = page.getByTestId('dsh-unscoped-delete-modal')
+    await deleteDialog.waitFor({ state: 'visible', timeout: 5_000 })
+    await page.waitForFunction(() => document.querySelectorAll('[data-context-menu]').length === 0, null, { timeout: 3_000 })
+    for (const theme of ['light', 'dark']) {
+      await setTheme(page, theme)
+      await saveScreenshot(page, `delete-modal-${theme}.png`)
+    }
+    await setTheme(page, 'light')
+    await deleteDialog.locator('[data-modal-autofocus]').click()
+    await deleteDialog.waitFor({ state: 'detached', timeout: 10_000 })
   }
-  await setTheme(page, 'light')
-  await deleteDialog.locator('[data-modal-autofocus]').click()
-  await deleteDialog.waitFor({ state: 'detached', timeout: 10_000 })
   await session1Row.waitFor({ state: 'detached', timeout: 10_000 })
-  assert.equal(fs.existsSync(createdCwd), false)
+  // Poll briefly for async Host workspace/session-deleted directory cleanup to finish.
+  const deleteDeadline = Date.now() + 8_000
+  while (fs.existsSync(createdCwd) && Date.now() < deleteDeadline) {
+    await page.waitForTimeout(100)
+  }
+  assert.equal(fs.existsSync(createdCwd), false, 'Managed temporary directory must be removed after session deletion')
   await heroChip.waitFor({ state: 'visible', timeout: 8_000 })
+  if (usesNativeDelete) {
+    // Deleting the active ungrouped session must recover an editable unscoped draft automatically.
+    await page.locator('[data-conversation-content] [data-dsh-unscoped-active="true"]').waitFor({ state: 'visible', timeout: 8_000 })
+  }
   await dismissOpenDialogs(page)
 
   // 10. Materialize a second session, expose cleanup from Ungrouped, and open Settings.
   const editorAfterDelete = page.locator('[data-conversation-region="composer"] [contenteditable="true"]').first()
-  await runWithDialogsCleared(page, () => heroChip.click())
-  await page.getByTestId('dsh-unscoped-menu-item').click()
+  if ((await heroChip.getAttribute('data-dsh-unscoped-active')) !== 'true') {
+    await runWithDialogsCleared(page, () => heroChip.click())
+    await page.getByTestId('dsh-unscoped-menu-item').click()
+  }
   await editorAfterDelete.click()
   const carrier2BeforeSend = await page.locator('[data-conversation-session]').first().getAttribute('data-conversation-session')
   assert.ok(carrier2BeforeSend, 'Expected active carrier sessionId before second send')

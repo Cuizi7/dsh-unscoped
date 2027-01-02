@@ -758,3 +758,23 @@ test('failure reconciles a carrier change received while waiting for catalog syn
   assert.deepEqual(env.fetchCalls[1].body, { sessionId: 'target', onlyIfBlank: true })
   ctrl.dispose()
 })
+
+test('deleting the active ungrouped session still recovers unscoped draft even when sessions.list already dropped it', async () => {
+  const env = createFakeClientEnv()
+  env.makeClientSession('ungrouped-1', { blank: false })
+  const ctrl = new UnscopedDraftController(env)
+
+  ctrl.syncActiveSession('ungrouped-1')
+  assert.equal(ctrl.getSnapshot().unscopedActive, false)
+
+  // Simulate DSH 0.4.1 native delete dropping the session row before clearing mainView.
+  const snap = env.sessions.list.getSnapshot()
+  delete snap.byId['ungrouped-1']
+  env.sessions.binding = () => undefined
+  ctrl.syncActiveSession(undefined)
+  await new Promise(setImmediate)
+
+  assert.equal(ctrl.getSnapshot().unscopedActive, true)
+  assert.ok(ctrl.getSnapshot().carrierSessionId, 'Expected recovered workspace-backed blank carrier')
+  ctrl.dispose()
+})

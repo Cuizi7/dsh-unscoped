@@ -154,6 +154,7 @@ export class UnscopedDraftController {
     carrierSessionId: undefined,
   }
   private activeSessionId: string | undefined
+  private activeWasUngrouped = false
   private capturedBaseline: RestoreBaseline | undefined
   private pendingInheritUnscoped = false
   private pendingMaterialized?: {
@@ -184,7 +185,7 @@ export class UnscopedDraftController {
           void this.restoreCarrierBaselineIfDirty()
           this.leaveUnscoped()
         }
-      } else if (this.activeSessionId && this.isNonBlankUngrouped(this.activeSessionId)) {
+      } else if (this.activeWasUngrouped || (this.activeSessionId && this.isNonBlankUngrouped(this.activeSessionId))) {
         this.pendingInheritUnscoped = true
       } else if (!this.snapshot.unscopedActive) {
         this.pendingInheritUnscoped = false
@@ -206,12 +207,14 @@ export class UnscopedDraftController {
 
   syncActiveSession(sessionId: string | undefined): void {
     if (this.disposed) return
-    const prevWasUngrouped = Boolean(this.activeSessionId && this.isNonBlankUngrouped(this.activeSessionId))
+    const prevWasUngrouped =
+      this.activeWasUngrouped || Boolean(this.activeSessionId && this.isNonBlankUngrouped(this.activeSessionId))
     this.activeSessionId = sessionId
     if (this.inFlightMaterialize) {
       this.deferredActiveSessionId = sessionId
       return
     }
+    this.activeWasUngrouped = Boolean(sessionId && this.isNonBlankUngrouped(sessionId))
     if (!sessionId) {
       if (
         (this.pendingInheritUnscoped || prevWasUngrouped || this.snapshot.unscopedActive) &&
@@ -322,6 +325,7 @@ export class UnscopedDraftController {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.activeWasUngrouped = false
     this.deps.uiWorkspace.startSession = this.originalStartSession
     this.listeners.clear()
     this.leaveUnscoped()

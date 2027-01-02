@@ -3,7 +3,13 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { createSerialQueue, executeCleanupDirs, executeDeleteSession, executeStatusQuery } from '../lib/cleanup.js'
+import {
+  createSerialQueue,
+  executeCleanupDirs,
+  executeDeleteSession,
+  executeStatusQuery,
+  installHostDeletionHooks,
+} from '../lib/cleanup.js'
 
 function fixture(t) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-cleanup-'))
@@ -469,4 +475,151 @@ test('a first turn during cold sibling observation protects the previously blank
   assert.deepEqual((await f.cleanup(['shared'])).body.skippedActiveDirs, ['shared'])
   assert.deepEqual(f.deleted, [])
   assert.ok(fs.existsSync(cwd))
+})
+
+test('host deletion hooks auto-remove exclusive managed directories on native workspace/session-deleted and preserve forks', async t => {
+  const f = fixture(t)
+  const exclusiveCwd = f.dir('20270102-080000-aaaaaa')
+  const sharedCwd = f.dir('20270102-080001-bbbbbb')
+  const outsideCwd = path.join(f.tmp, 'outside-workspace')
+  fs.mkdirSync(outsideCwd, { recursive: true })
+  f.add('cold-exclusive', exclusiveCwd)
+  f.add('fork-a', sharedCwd)
+  f.add('fork-b', sharedCwd)
+  f.add('outside', outsideCwd)
+  f.services.sessionPersistence.stat = async id => f.stored.get(id)
+
+  const listeners = new Map()
+  const hostCtx = {
+    get: key => f.services[key],
+    on(event, fn) {
+      const list = listeners.get(event) ?? []
+      list.push(fn)
+      listeners.set(event, list)
+      return () => {
+        const idx = list.indexOf(fn)
+        if (idx >= 0) list.splice(idx, 1)
+      }
+    },
+    effect(fn) {
+      const dispose = fn()
+      t.after(() => dispose?.())
+    },
+  }
+  const emitParallel = async (event, payload) => {
+    for (const fn of listeners.get(event) ?? []) await fn(payload)
+  }
+
+  const queue = createSerialQueue()
+  const explicitDeleteIds = new Set()
+  installHostDeletionHooks(hostCtx, {}, queue, explicitDeleteIds, { env: { DSH_HOME: f.tmp } })
+
+  // Stop without delete (e.g. archive with stopActivity) must NOT remove the directory.
+  await emitParallel('workspace/session-stop', { sessionIds: ['cold-exclusive'] })
+  assert.equal(fs.existsSync(exclusiveCwd), true)
+  await emitParallel('workspace/session-unarchiving', { sessionId: 'cold-exclusive' })
+  await emitParallel('workspace/session-deleted', { sessionIds: ['cold-exclusive'] })
+  assert.equal(fs.existsSync(exclusiveCwd), true)
+
+  // Real native delete of cold exclusive session removes its directory.
+  await emitParallel('workspace/session-stop', { sessionIds: ['cold-exclusive'] })
+  f.stored.delete('cold-exclusive')
+  await emitParallel('workspace/session-deleted', { sessionIds: ['cold-exclusive'] })
+  assert.equal(fs.existsSync(exclusiveCwd), false)
+
+  // Native delete of one fork preserves the shared directory until the last fork is deleted.
+  await emitParallel('workspace/session-stop', { sessionIds: ['fork-a'] })
+  f.stored.delete('fork-a')
+  await emitParallel('workspace/session-deleted', { sessionIds: ['fork-a'] })
+  assert.equal(fs.existsSync(sharedCwd), true)
+
+  await emitParallel('workspace/session-stop', { sessionIds: ['fork-b'] })
+  f.stored.delete('fork-b')
+  await emitParallel('workspace/session-deleted', { sessionIds: ['fork-b'] })
+  assert.equal(fs.existsSync(sharedCwd), false)
+
+  // Deleting an ordinary workspace session outside unscoped root never touches it.
+  await emitParallel('workspace/session-stop', { sessionIds: ['outside'] })
+  f.stored.delete('outside')
+  await emitParallel('workspace/session-deleted', { sessionIds: ['outside'] })
+  assert.equal(fs.existsSync(outsideCwd), true)
+})
+
+test('native canDeleteSessions skips legacy lease disposal, uses atomic precondition, and avoids double-delete race', async t => {
+  const f = fixture(t)
+  const blankCwd = f.dir('20270102-080002-cccccc')
+  const header = f.add('s-native', blankCwd, { blank: true })
+  f.live.set('s-native', { header, blank: true })
+  f.services.sessionPersistence.stat = async id => f.stored.get(id)
+  let blankInLog = true
+  f.services.sessionQuery.observeSession = async () => ({ events: blankInLog ? [] : [{ type: 'turn/start' }] })
+
+  let legacyDisposeCalled = false
+  let liveAgentAttached = true
+  const liveAgentObj = {
+    session: { header, blank: true },
+    cancel() { legacyDisposeCalled = true },
+    scope: { dispose() { legacyDisposeCalled = true } },
+  }
+  f.services.agents = {
+    list: () => (liveAgentAttached ? [liveAgentObj] : []),
+    get: id => (id === 's-native' && liveAgentAttached ? liveAgentObj : undefined),
+  }
+  const manualRemoved = []
+  const listeners = new Map()
+  const hostCtx = {
+    get: key => f.services[key],
+    emit: (event, id) => manualRemoved.push([event, id]),
+    on(event, fn) {
+      const list = listeners.get(event) ?? []
+      list.push(fn)
+      listeners.set(event, list)
+      return () => {}
+    },
+    effect(fn) { fn() },
+  }
+  const emitParallel = async (event, payload) => {
+    for (const fn of listeners.get(event) ?? []) await fn(payload)
+  }
+
+  const queue = createSerialQueue()
+  const explicitDeleteIds = new Set()
+  installHostDeletionHooks(hostCtx, {}, queue, explicitDeleteIds, { env: { DSH_HOME: f.tmp } })
+
+  f.services.workspaceRegistry.canDeleteSessions = true
+  f.services.workspaceRegistry.deleteSession = async (id, options) => {
+    await emitParallel('workspace/session-stop', { sessionIds: [id] })
+    // DSH's native sessionController releases live agents on workspace/session-stop before precondition runs.
+    liveAgentAttached = false
+    f.live.delete(id)
+    if (options?.precondition && !(await options.precondition())) return []
+    f.stored.delete(id)
+    await emitParallel('workspace/session-deleted', { sessionIds: [id] })
+    return [id]
+  }
+
+  // If a turn lands before the write lock, atomic precondition aborts deletion with 409.
+  blankInLog = false
+  const refused = await executeDeleteSession(
+    hostCtx, {}, { sessionId: 's-native', onlyIfBlank: true },
+    { env: { DSH_HOME: f.tmp }, nowMs: f.nowMs, explicitDeleteIds },
+  )
+  assert.equal(refused.status, 409)
+  assert.equal(refused.body.code, 'session-not-blank')
+  assert.equal(fs.existsSync(blankCwd), true)
+  assert.equal(legacyDisposeCalled, false)
+
+  // When precondition confirms blank, native delete succeeds and returns directoryRemoved: true without racing the hook.
+  liveAgentAttached = true
+  f.live.set('s-native', { header, blank: true })
+  blankInLog = true
+  const removed = await executeDeleteSession(
+    hostCtx, {}, { sessionId: 's-native', onlyIfBlank: true },
+    { env: { DSH_HOME: f.tmp }, nowMs: f.nowMs, explicitDeleteIds },
+  )
+  assert.equal(removed.status, 200)
+  assert.equal(removed.body.directoryRemoved, true)
+  assert.equal(fs.existsSync(blankCwd), false)
+  assert.equal(legacyDisposeCalled, false)
+  assert.deepEqual(manualRemoved, [])
 })

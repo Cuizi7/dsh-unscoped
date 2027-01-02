@@ -1,6 +1,12 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { executeMaterializeOrRestore, type UnscopedHostConfig } from './materialize.js'
-import { createSerialQueue, executeCleanupDirs, executeDeleteSession, executeStatusQuery } from './cleanup.js'
+import {
+  createSerialQueue,
+  executeCleanupDirs,
+  executeDeleteSession,
+  executeStatusQuery,
+  installHostDeletionHooks,
+} from './cleanup.js'
 import { CLEANUP_PATH, DELETE_SESSION_PATH, MATERIALIZE_PATH, PLUGIN_NAME, STATUS_PATH } from './shared.js'
 
 export const name = PLUGIN_NAME
@@ -143,6 +149,8 @@ export function apply(ctx: Record<string, any>, config?: UnscopedHostConfig): vo
   }
 
   const withLifecycleLock = createSerialQueue()
+  const explicitDeleteIds = new Set<string>()
+  installHostDeletionHooks(ctx, config, withLifecycleLock, explicitDeleteIds)
   registerOwnerRoute(ctx, {
     path: MATERIALIZE_PATH, method: 'POST',
     run: body => withLifecycleLock(() => executeMaterializeOrRestore(ctx, config, body)),
@@ -153,10 +161,10 @@ export function apply(ctx: Record<string, any>, config?: UnscopedHostConfig): vo
   })
   registerOwnerRoute(ctx, {
     path: DELETE_SESSION_PATH, method: 'POST',
-    run: body => withLifecycleLock(() => executeDeleteSession(ctx, config, body)),
+    run: body => withLifecycleLock(() => executeDeleteSession(ctx, config, body, { explicitDeleteIds })),
   })
   registerOwnerRoute(ctx, {
     path: CLEANUP_PATH, method: 'POST',
-    run: body => withLifecycleLock(() => executeCleanupDirs(ctx, config, body)),
+    run: body => withLifecycleLock(() => executeCleanupDirs(ctx, config, body, { explicitDeleteIds })),
   })
 }

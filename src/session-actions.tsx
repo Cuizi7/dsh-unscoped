@@ -9,6 +9,10 @@ import {
 } from './ui-primitives.js'
 import type { UnscopedStatusStore } from './status-store.js'
 
+function hasNativeSessionDelete(ctx: any): boolean {
+  return Boolean(ctx?.workspaces?.list?.getSnapshot?.()?.capabilities?.sessionDelete)
+}
+
 export function DeleteSessionRowButton({ ctx, sessionId, statusStore, t }: any) {
   const status = useSyncExternalStore(
     statusStore.subscribe.bind(statusStore),
@@ -20,7 +24,12 @@ export function DeleteSessionRowButton({ ctx, sessionId, statusStore, t }: any) 
     () => ctx.sessions.list.getSnapshot(),
     () => ctx.sessions.list.getSnapshot(),
   )
-  if (!status.ownerAllowed || !statusStore.isManagedSession(sessionId)) return null
+  useSyncExternalStore(
+    (listener) => ctx.workspaces?.list?.subscribe?.(listener) ?? (() => {}),
+    () => ctx.workspaces?.list?.getSnapshot?.(),
+    () => ctx.workspaces?.list?.getSnapshot?.(),
+  )
+  if (hasNativeSessionDelete(ctx) || !status.ownerAllowed || !statusStore.isManagedSession(sessionId)) return null
   return (
     <UnscopedTooltip content={t('session.delete')} delayMs={500}>
       <button
@@ -171,9 +180,9 @@ export function installSessionDeleteAndArchiveHooks(
         id: 'dsh-unscoped.session-delete',
         target: 'session',
         order: 650,
-        observe: () => [ctx.sessions.list, ctx.locale, statusStore],
+        observe: () => [ctx.sessions.list, ctx.workspaces?.list, ctx.locale, statusStore].filter(Boolean),
         resolve: ({ sessionId }: any) =>
-          statusStore.isManagedSession(sessionId)
+          !hasNativeSessionDelete(ctx) && statusStore.isManagedSession(sessionId)
             ? [{
                 id: 'delete',
                 label: t('session.delete'),

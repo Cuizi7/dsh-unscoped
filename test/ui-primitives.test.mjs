@@ -26,7 +26,14 @@ const { outputFiles } = buildSync({
 })
 const ui = {}
 new Function('module', 'require', outputFiles[0].text)(ui, createRequire(import.meta.url))
-const { formatBytes, abbreviateHome, HeroUnscopedWorkspaceSlot, UnscopedSettingsPanel } = ui.exports
+const {
+  formatBytes,
+  abbreviateHome,
+  HeroUnscopedWorkspaceSlot,
+  UnscopedSettingsPanel,
+  DeleteSessionRowButton,
+  installSessionDeleteAndArchiveHooks,
+} = ui.exports
 
 async function mount(t, element) {
   const container = document.body.appendChild(document.createElement('div'))
@@ -294,4 +301,51 @@ test('settings collapse duplicate linked session titles with counts while keepin
   // Batch confirm still reflects all 6 actual linked sessions across the 2 directories
   await click('[data-testid="dsh-unscoped-cleanup-all"]')
   assert.equal(find('.dsh-unscoped-modal-target').textContent, '共 2 个目录，关联 6 个会话，可回收 2.0 MB。')
+})
+
+test('session delete hover button and context menu hide when DSH exposes native capabilities.sessionDelete', async t => {
+  let wsSnapshot = {}
+  const wsListeners = new Set()
+  let menuContribution = null
+  const statusSnap = {
+    ownerAllowed: true,
+    deleteRequest: null,
+    homeDir: '/Users/alice',
+    rootDir: '/Users/alice/.dsh/unscoped-sessions',
+    roots: ['/Users/alice/.dsh/unscoped-sessions'],
+    loaded: true,
+  }
+  const sessionsSnap = { byId: { u1: { id: 'u1', blank: false } } }
+  const statusStore = {
+    subscribe: () => () => {},
+    getSnapshot: () => statusSnap,
+    isManagedSession: id => id === 'u1',
+    requestDeleteSession() {},
+  }
+  const ctx = {
+    sessions: { list: { subscribe: () => () => {}, getSnapshot: () => sessionsSnap } },
+    workspaces: {
+      list: {
+        subscribe: fn => { wsListeners.add(fn); return () => wsListeners.delete(fn) },
+        getSnapshot: () => wsSnapshot,
+      },
+    },
+    locale: { bind: () => translate(zh) },
+    slots: { inject() {}, register() {} },
+    contextMenus: { register: entry => { menuContribution = entry; return () => {} } },
+    effect: fn => fn(),
+    on: () => () => {},
+  }
+
+  installSessionDeleteAndArchiveHooks(ctx, statusStore)
+  assert.ok(menuContribution)
+  assert.equal(menuContribution.resolve({ sessionId: 'u1' }).length, 1)
+
+  await mount(t, createElement(DeleteSessionRowButton, { ctx, sessionId: 'u1', statusStore, t: translate(zh) }))
+  assert.ok(find('[data-testid="dsh-unscoped-row-delete"]'), 'Expected legacy hover delete button on 0.4.0-rc')
+
+  wsSnapshot = { capabilities: { sessionDelete: true } }
+  await act(async () => { for (const fn of wsListeners) fn() })
+  assert.equal(find('[data-testid="dsh-unscoped-row-delete"]'), null, 'Must hide hover delete button when native sessionDelete is enabled')
+  assert.deepEqual(menuContribution.resolve({ sessionId: 'u1' }), [], 'Must not register duplicate context menu delete item on 0.4.1+')
 })

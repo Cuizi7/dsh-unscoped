@@ -16,8 +16,13 @@ import {
 
 const ABANDONED_BLANK_GRACE_MS = 60_000
 const MAX_ENTRIES = 10_000
+const MAX_PREFETCHED_DIRS = 1_000
 type Context = Record<string, any>
-type Options = { env?: NodeJS.ProcessEnv; nowMs?: number }
+type Options = {
+  env?: NodeJS.ProcessEnv
+  nowMs?: number
+  explicitDeleteIds?: Set<string>
+}
 type Root = { exists: boolean; rootDir: string; rawRootDir: string }
 type Header = {
   id: string
@@ -444,6 +449,147 @@ function validRequest(value: unknown, keys: string[]): value is Record<string, u
     Object.keys(value).every(key => keys.includes(key))
 }
 
+function hasNativeSessionDelete(registry: any): boolean {
+  return typeof registry?.canDeleteSessions === 'boolean'
+}
+
+async function deleteSessionThroughRegistry(
+  ctx: Context,
+  catalog: Catalog,
+  id: string,
+  options: {
+    precondition?: () => Promise<boolean>
+    explicitDeleteIds?: Set<string>
+  } = {},
+): Promise<readonly string[]> {
+  const registry = getService(ctx, 'workspaceRegistry')
+  const explicit = options.explicitDeleteIds
+  explicit?.add(id)
+  try {
+    if (hasNativeSessionDelete(registry)) {
+      return await registry.deleteSession(
+        id,
+        options.precondition ? { precondition: options.precondition } : undefined,
+      )
+    }
+    const disposedLiveIds = await releaseLiveDeletionTree(ctx, catalog, id)
+    const deletedSessionIds: readonly string[] = await registry.deleteSession(id)
+    for (const deletedId of deletedSessionIds) {
+      if (!disposedLiveIds.has(deletedId)) emitSessionRemoved(ctx, deletedId)
+    }
+    return deletedSessionIds
+  } finally {
+    explicit?.delete(id)
+  }
+}
+
+export function installHostDeletionHooks(
+  ctx: Context,
+  config: UnscopedHostConfig | undefined,
+  withLifecycleLock: <T>(fn: () => Promise<T>) => Promise<T>,
+  explicitDeleteIds: Set<string>,
+  options: Options = {},
+): void {
+  let on: unknown
+  try {
+    on = ctx?.on
+  } catch {
+    return
+  }
+  if (typeof on !== 'function') return
+  const registerEvent = (event: string, listener: (...args: any[]) => unknown, label: string) => {
+    if (typeof ctx.effect === 'function') {
+      ctx.effect(() => (on as Function).call(ctx, event, listener), label)
+    } else {
+      (on as Function).call(ctx, event, listener)
+    }
+  }
+  const prefetchedDirs = new Map<string, string>()
+
+  const rememberDir = (sessionId: string, dirName: string) => {
+    prefetchedDirs.delete(sessionId)
+    prefetchedDirs.set(sessionId, dirName)
+    while (prefetchedDirs.size > MAX_PREFETCHED_DIRS) {
+      const oldest = prefetchedDirs.keys().next().value
+      if (oldest === undefined) break
+      prefetchedDirs.delete(oldest)
+    }
+  }
+
+  const readHeader = async (sessionId: string): Promise<Header | undefined> => {
+    const live = liveSession(ctx, sessionId)?.header
+    if (live) return live
+    const persistence = getService(ctx, 'sessionPersistence')
+    if (typeof persistence?.stat === 'function') {
+      const snapshot = await persistence.stat(sessionId).catch(() => undefined)
+      const header = snapshot?.header ?? snapshot
+      if (header?.id) return header
+    }
+    return undefined
+  }
+
+  const onSessionStop = async (request: { readonly sessionIds?: readonly string[] } | undefined) => {
+    const sessionIds = request?.sessionIds
+    if (!Array.isArray(sessionIds) || sessionIds.length === 0) return
+    if (explicitDeleteIds.has(sessionIds[0])) return
+    try {
+      const root = await resolveRoot(config, options)
+      if (!root.exists) return
+      for (const sessionId of sessionIds) {
+        if (typeof sessionId !== 'string' || !sessionId || explicitDeleteIds.has(sessionId)) continue
+        const header = await readHeader(sessionId)
+        const dirName = await directDirectoryName(root, header?.cwd)
+        if (dirName) rememberDir(sessionId, dirName)
+      }
+    } catch {
+      // Prefetch is best-effort; never block DSH's session-stop lifecycle.
+    }
+  }
+
+  const onSessionUnarchiving = (request: { readonly sessionId?: string } | undefined) => {
+    if (typeof request?.sessionId === 'string') prefetchedDirs.delete(request.sessionId)
+  }
+
+  const onSessionDeleted = async (request: { readonly sessionIds?: readonly string[] } | undefined) => {
+    const sessionIds = request?.sessionIds
+    if (!Array.isArray(sessionIds) || sessionIds.length === 0) return
+    const isExplicit = explicitDeleteIds.has(sessionIds[0])
+    const candidateDirs = new Set<string>()
+    for (const sessionId of sessionIds) {
+      const dirName = prefetchedDirs.get(sessionId)
+      prefetchedDirs.delete(sessionId)
+      if (!isExplicit && !explicitDeleteIds.has(sessionId) && dirName) {
+        candidateDirs.add(dirName)
+      }
+    }
+    if (candidateDirs.size === 0) return
+
+    await withLifecycleLock(async () => {
+      try {
+        const root = await resolveRoot(config, options)
+        if (!root.exists) return
+        const remaining = await collectCatalog(ctx, root, new Set(sessionIds))
+        for (const dirName of candidateDirs) {
+          if (remaining.byDir.has(dirName) || remaining.aliasTargets.has(dirName)) continue
+          try {
+            const original = await checkedDirectory(root, dirName)
+            await removeDirectory(root, dirName, original)
+          } catch {
+            // Preserve partial progress across sibling directories; residual panel remains the fallback.
+          }
+        }
+      } catch {
+        // Never reject DSH's fire-and-forget workspace/session-deleted broadcast.
+      }
+    })
+  }
+
+  registerEvent('workspace/session-stop', onSessionStop, 'dsh-unscoped: session-stop prefetch')
+  registerEvent('workspace/session-unarchiving', onSessionUnarchiving, 'dsh-unscoped: unarchiving clear')
+  registerEvent('workspace/session-deleted', onSessionDeleted, 'dsh-unscoped: session-deleted cleanup')
+  ctx.effect?.(() => () => { prefetchedDirs.clear() }, 'dsh-unscoped: clear prefetched dirs')
+}
+
 export async function executeDeleteSession(
   ctx: Context, config: UnscopedHostConfig | undefined, raw: unknown, options: Options = {},
 ) {
@@ -466,15 +612,19 @@ export async function executeDeleteSession(
 
   let deletedSessionIds: readonly string[]
   try {
-    const disposedLiveIds = await releaseLiveDeletionTree(ctx, catalog, id)
-    deletedSessionIds = await getService(ctx, 'workspaceRegistry').deleteSession(id)
-    for (const deletedId of deletedSessionIds) {
-      if (!disposedLiveIds.has(deletedId)) emitSessionRemoved(ctx, deletedId)
-    }
+    deletedSessionIds = await deleteSessionThroughRegistry(ctx, catalog, id, {
+      explicitDeleteIds: options.explicitDeleteIds,
+      ...(raw.onlyIfBlank
+        ? { precondition: async () => isSessionPositivelyBlank(ctx, header) }
+        : {}),
+    })
   } catch (error) {
     const message = messageOf(error)
     const conflict = /lock|timeout|timed out|origin|busy/i.test(String(error))
     return failure(conflict ? 409 : 500, 'delete-session-failed', message)
+  }
+  if (raw.onlyIfBlank && deletedSessionIds.length === 0) {
+    return failure(409, 'session-not-blank', 'Session is no longer blank')
   }
   const remaining = await collectCatalog(ctx, root, new Set(deletedSessionIds))
   const shared = remaining.byDir.has(name) || remaining.aliasTargets.has(name)
@@ -524,17 +674,25 @@ export async function executeCleanupDirs(
           // Checking a cold sibling can yield after this candidate's original
           // proof. Recheck the reason for deleting this exact session last.
           const header = catalog.headers.get(sessionId)
-          const eligible = blank
-            ? header && await isSessionPositivelyBlank(ctx, header, catalog.live.get(sessionId))
-            : new Set(registry.archivedSessionIds).has(sessionId)
-          if (!eligible) {
+          const checkEligible = async (forPrecondition: boolean): Promise<boolean> => {
+            if (blank) {
+              const targetHeader = header
+              if (!targetHeader) return false
+              return isSessionPositivelyBlank(ctx, targetHeader, forPrecondition ? undefined : catalog.live.get(sessionId))
+            }
+            return new Set(registry.archivedSessionIds).has(sessionId)
+          }
+          if (!await checkEligible(false)) {
             skippedActiveDirs.push(dirName)
             continue directories
           }
-          const disposedLiveIds = await releaseLiveDeletionTree(ctx, catalog, sessionId)
-          const ids = await registry.deleteSession(sessionId)
-          for (const deletedId of ids) {
-            if (!disposedLiveIds.has(deletedId)) emitSessionRemoved(ctx, deletedId)
+          const ids = await deleteSessionThroughRegistry(ctx, catalog, sessionId, {
+            explicitDeleteIds: options.explicitDeleteIds,
+            precondition: () => checkEligible(true),
+          })
+          if (ids.length === 0) {
+            skippedActiveDirs.push(dirName)
+            continue directories
           }
           for (const id of ids) deleted.add(id)
         }
